@@ -1,0 +1,51 @@
+# PixelPress
+
+PixelPress runs in the browser. Run `pnpm install --frozen-lockfile` and `pnpm dev` from a fresh checkout to work on it locally.
+
+If you have the built Windows version, double-click **Start PixelPress.exe** to open the app in your default browser. Keep its console window open while using the app.
+
+The launcher runs on Windows with .NET Framework 4.x and serves the app at `http://127.0.0.1:43172/`. The stable address lets your browser reopen the same Library after a restart. Node.js is not required to run the app. Keep `Start PixelPress.exe` alongside the `dist` folder when moving or copying it.
+
+## Resizing images
+
+Click **Convert image** or **Convert video** on a file to process it by itself. For a batch, use the queue checkboxes and click **Convert selected**. **Clear selection** lets you start with an empty selection. You can apply bulk settings to the checked files or adjust each file individually.
+
+Set Width and/or Height in pixels. Blank dimensions preserve the original size. One dimension scales proportionally. With **Keep aspect ratio** checked, two dimensions define a box the output fits inside. Uncheck it to set an exact width and height. The output dimensions appear below the controls.
+
+JPG, PNG, and WebP files can be converted to WebP or AVIF. GIF files are converted to looping animated WebP, preserving their frames, timing, and transparency. WebP is selected automatically for GIF input because the app's AVIF encoder only produces still images.
+
+Edit **Download filename** before converting to use that name in the Library, or before downloading from the queue to change the download name. PixelPress adds the output extension and keeps duplicate names unique inside ZIP downloads.
+
+## Converting videos
+
+Open an MP4 or WebM and choose GIF, WebP, or AVIF for an animated output. The **Video clip** controls set the start, length, and frame rate. Leave length blank to convert through the end of the video. Animations are silent, and animated AVIF uses opaque frames. Reducing the clip length, dimensions, or frame rate makes conversion faster and generally produces a smaller file.
+
+PixelPress loads its video encoder from the local app files and processes the video in a browser worker. [FFmpeg WebAssembly](https://github.com/ffmpegwasm/ffmpeg.wasm)
+
+## Video Editor
+
+Open **Video Editor** and add one or more MP4 or WebM files. Use the timeline to select, reorder, duplicate, or remove clips. Set a clip's in and out points, or use **Split at playhead** in the source preview. To remove a section in the middle, split at both ends and remove the resulting middle clip.
+
+Crop each clip with pixel coordinates, add a text overlay, and choose a cut or crossfade between clips. Add a music file, set its volume, and choose whether to keep the original clip audio. **Render MP4** creates a local preview. Download it or use **Open in Converter** to make an animation. The editing timeline stays open while you switch tabs in PixelPress. Download the rendered file before closing or reloading the app.
+
+Turn on **Edit landscape and portrait side by side** to use the same timeline for 16:9 and 9:16 versions. Play the source to preview both frames. Set the fit, position, crop, or text separately for the selected clip in each version. Choose one or more dimensions and formats for each layout, then render. Download the files individually or together as a ZIP. **Open in Converter** can turn an exported MP4 or WebM into a GIF, WebP, or AVIF animation.
+
+## Local Library
+
+PixelPress automatically saves the original and the output for each successful conversion. Open **Library** to preview either file, download it, or remove the saved conversion. Clearing the conversion queue leaves saved files in the Library.
+
+Files are stored in IndexedDB in the browser profile you used to open PixelPress. The site and Windows launcher serve the application files. Image and video processing happens on the device. Use the same browser profile and app address to reopen its Library. Private browsing can discard stored files when the session ends. Clearing site data removes the Library.
+
+## Building and deploying
+
+Run `pnpm install --frozen-lockfile` and `pnpm build` from a fresh checkout. To deploy a Render Static Site, use the repository's root as the build root and publish `dist`. The app uses hash navigation for the Editor and Library.
+
+### Windows launcher
+
+After building the app, compile the Windows launcher with PowerShell. The executable serves the files in `dist`.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\launcher\build.ps1
+```
+
+For a server without automatically opening the browser, run `& '.\Start PixelPress.exe' --no-browser` in PowerShell.
