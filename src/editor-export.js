@@ -1,5 +1,5 @@
 import { FFFSType } from '@ffmpeg/ffmpeg';
-import { createEngine, encode, probeVideo } from './video.js';
+import { createEngine, encode, probeVideo, videoInputOptions } from './video.js';
 import { cropBounds, framePlacement, versionSize } from './editor-framing.js';
 
 const frameRate = 24;
@@ -60,7 +60,7 @@ async function renderClip(engine, clip, index, size, work, input, keepAudio) {
   const [width, height] = size;
   const { source, target } = framePlacement(clip.bounds, size, clip.framing);
   const args = [
-    '-ss', String(clip.range.start), '-i', input,
+    '-ss', String(clip.range.start), ...videoInputOptions(clip.type), '-i', input,
   ];
   const filters = [
     `[0:V:0]scale=${clip.width}:${clip.height},crop=${source.width}:${source.height}:${source.x}:${source.y}:exact=1`,
@@ -162,7 +162,10 @@ async function renderTimeline(clips, { music, musicVolume, keepAudio, layout, re
     }
 
     if (music) {
-      args.push('-stream_loop', '-1', '-i', `${mount}/music`);
+      args.push(
+        '-stream_loop', '-1', '-protocol_whitelist', 'file', '-format_whitelist',
+        'aac,aiff,asf,flac,matroska,mov,mp3,ogg,wav', '-i', `${mount}/music`,
+      );
       graph.push(
         `[${hasFade ? rendered.length : 1}:a:0]aresample=48000,aformat=channel_layouts=stereo,volume=${musicVolume / 100}[music]`,
         `${hasFade ? audio : '[0:a:0]'}[music]amix=inputs=2:duration=first:normalize=0,alimiter=limit=0.95[mixed]`,

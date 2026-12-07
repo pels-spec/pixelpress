@@ -24,11 +24,17 @@ export function resizeDimensions(width, height, resize) {
   return { width: outputWidth, height: outputHeight };
 }
 
-export function downloadName(originalName, format, requestedBaseName = '') {
-  const originalBaseName = originalName.replace(/\.[^.]+$/, '') || 'image';
-  const safeBaseName = requestedBaseName
+function safeFilename(name) {
+  const cleaned = name
     .trim()
     .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_')
-    .replace(/[. ]+$/, '') || originalBaseName;
+    .replace(/[. ]+$/, '');
+  const firstPart = cleaned.split('.')[0].trimEnd();
+  return /^(con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])$/i.test(firstPart) ? `_${cleaned}` : cleaned;
+}
+
+export function downloadName(originalName, format, requestedBaseName = '') {
+  const originalBaseName = originalName.replace(/\.[^.]+$/, '');
+  const safeBaseName = safeFilename(requestedBaseName) || safeFilename(originalBaseName) || 'image';
   return `${safeBaseName}.${format}`;
 }

@@ -14,6 +14,8 @@ Set Width and/or Height in pixels. Blank dimensions preserve the original size. 
 
 JPG, PNG, and WebP files can be converted to WebP or AVIF. GIF files are converted to looping animated WebP, preserving their frames, timing, and transparency. WebP is selected automatically for GIF input because the app's AVIF encoder only produces still images.
 
+GIF conversion checks the source frame dimensions and total work before decoding. For very large animations, use a shorter GIF or reduce the output size.
+
 Edit **Download filename** before converting to use that name in the Library, or before downloading from the queue to change the download name. PixelPress adds the output extension and keeps duplicate names unique inside ZIP downloads.
 
 ## Converting videos

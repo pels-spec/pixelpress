@@ -1,7 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
-import JSZip from 'jszip';
 import { ArrowDown, ArrowUp, Clapperboard, Copy, Download, Film, LoaderCircle, Plus, Scissors, Trash2, Zap } from 'lucide-react';
-import { downloadBlob, isVideo, mediaType } from './files.js';
+import { downloadBlob, isVideo, mediaType, prepareInPairs } from './files.js';
 import { CropFields, EditorVersions, OverlayFields, VersionExportOptions, versionClip } from './EditorVersions.jsx';
 import { versionLayouts } from './editor-framing.js';
 
@@ -68,6 +67,8 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
   const picker = useRef(null);
   const musicPicker = useRef(null);
   const videoRef = useRef(null);
+  const musicRef = useRef(null);
+  const resultRef = useRef(null);
   const previewVideos = useRef({});
   const rendering = useRef(false);
   const selected = clips.find(({ id }) => id === selectedId);
@@ -81,6 +82,15 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
     profile.formats.length ? profile.sizes.map((resolution) => ({ layout, resolution, formats: profile.formats })) : [])
     : [{ layout, formats: ['mp4'] }];
   const fileCount = jobProfiles.reduce((total, job) => total + job.formats.length, 0);
+
+  useEffect(() => {
+    if (hidden) {
+      videoRef.current?.pause();
+      musicRef.current?.pause();
+      resultRef.current?.pause();
+      for (const video of Object.values(previewVideos.current)) video?.pause();
+    }
+  }, [hidden]);
 
   const clearResults = () => {
     setResults([]);
@@ -105,7 +115,7 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
     setError('');
     try {
       const { getVideoDetails } = await import('./video.js');
-      const accepted = await Promise.allSettled(files.map(async (file) => {
+      const accepted = await prepareInPairs(files, async (file) => {
         const type = mediaType(file);
         if (!isVideo(type)) throw new Error('Choose an MP4 or WebM video.');
         const source = file.type === type ? file : file.slice(0, file.size, type);
@@ -114,7 +124,7 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
           id: crypto.randomUUID(), name: file.name, source, type,
           start: '', end: '', crop: { ...cropDefaults }, text: '', textPosition: 'bottom', transition: 'cut',
         };
-      }));
+      });
       const added = accepted.filter(({ status }) => status === 'fulfilled').map(({ value }) => value);
       if (added.length) {
         setClips((current) => [...current, ...added]);
@@ -220,6 +230,7 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
   const downloadExports = async () => {
     setZipping(true);
     try {
+      const { default: JSZip } = await import('jszip');
       const archive = new JSZip();
       results.forEach(({ name, blob }) => archive.file(name, blob));
       downloadBlob(await archive.generateAsync({ type: 'blob', compression: 'STORE' }), 'pixelpress-video-exports.zip');
@@ -301,7 +312,7 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
           <button className="ghost-button" onClick={() => musicPicker.current?.click()}><Plus size={16} /> {music ? 'Replace music' : 'Add music'}</button>
           {music && <>
             <div className="editor-actions"><span className="editor-music-name">{music.name}</span><button className="icon-button" aria-label="Remove music" onClick={() => { setMusic(null); clearResults(); }}><Trash2 size={16} /></button></div>
-            <audio controls src={musicUrl || undefined} aria-label="Music preview" preload="none" />
+            <audio ref={musicRef} controls src={musicUrl || undefined} aria-label="Music preview" preload="none" />
             <label className="editor-label">Music volume <strong>{musicVolume}%</strong><input className="range" type="range" min="0" max="100" value={musicVolume} style={{ '--range-progress': `${musicVolume}%` }}
               onChange={(event) => { setMusicVolume(Number(event.target.value)); clearResults(); }} /></label>
           </>}
@@ -327,7 +338,7 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
               {results.map((output, index) => <option key={output.name} value={index}>{output.name}</option>)}
             </select>
           </label>}
-          <video controls src={resultUrl || undefined} preload="metadata" aria-label="Edited video preview" />
+          <video ref={resultRef} controls src={resultUrl || undefined} preload="metadata" aria-label="Edited video preview" />
           <button className="primary-button full" onClick={() => downloadBlob(result.blob, result.name)}><Download size={16} /> Download {result.format === 'mp4' ? 'MP4' : 'WebM'}</button>
           {compare && results.length > 1 && <button className="secondary-button full" disabled={busy || zipping} onClick={downloadExports}><Download size={16} /> Download all as ZIP</button>}
           <button className="secondary-button full" onClick={() => onConvert(new File([result.blob], result.name, { type: result.blob.type }))}>Open in Converter</button>

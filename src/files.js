@@ -13,7 +13,17 @@ export const fileAccept = [...types, ...Object.keys(typesByExtension).map((exten
 
 export function mediaType(file) {
   if (types.has(file.type)) return file.type;
-  return typesByExtension[file.name.split('.').at(-1).toLowerCase()] ?? '';
+  const dot = file.name.lastIndexOf('.');
+  const extension = dot < 0 ? '' : file.name.slice(dot + 1).toLowerCase();
+  return Object.hasOwn(typesByExtension, extension) ? typesByExtension[extension] : '';
+}
+
+export async function prepareInPairs(files, prepare) {
+  const results = [];
+  for (let offset = 0; offset < files.length; offset += 2) {
+    results.push(...await Promise.allSettled(files.slice(offset, offset + 2).map(async (file) => prepare(file))));
+  }
+  return results;
 }
 
 export const isVideo = (type) => type.startsWith('video/');

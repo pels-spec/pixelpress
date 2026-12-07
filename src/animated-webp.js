@@ -1,4 +1,10 @@
-import { decompressFrames, parseGIF } from 'gifuct-js';
+import { decompressFrame, parseGIF } from 'gifuct-js';
+
+const maxGifFileBytes = 128 * 1024 * 1024;
+const maxAnimationBytes = 256 * 1024 * 1024;
+const maxGifFramePixels = 40_000_000;
+const maxGifWorkPixels = 600_000_000;
+const maxGifFrames = 1500;
 
 function writeUint24(view, offset, value) {
   view[offset] = value & 0xff;
@@ -57,22 +63,25 @@ export function assembleAnimatedWebP(frames, width, height) {
   writeUint24(vp8x, 7, height - 1);
 
   const anim = new Uint8Array(6); // Transparent background, infinite loop.
-  const chunks = [makeChunk('VP8X', vp8x), makeChunk('ANIM', anim)];
+  const chunks = [fourCC('WEBP'), makeChunk('VP8X', vp8x), makeChunk('ANIM', anim)];
+  let bytes = chunks.reduce((sum, chunk) => sum + chunk.length, 0);
   frames.forEach((frame) => {
-    const header = new Uint8Array(16);
-    writeUint24(header, 6, width - 1);
-    writeUint24(header, 9, height - 1);
-    writeUint24(header, 12, Math.max(1, Math.min(0xffffff, Math.round(frame.duration))));
-    header[15] = 0x02; // Full composited frame: replace instead of alpha-blending.
-    chunks.push(makeChunk('ANMF', concat([header, frame.imageChunks])));
+    const header = new Uint8Array(24);
+    const chunkSize = 16 + frame.imageChunks.length;
+    header.set(fourCC('ANMF'));
+    new DataView(header.buffer).setUint32(4, chunkSize, true);
+    writeUint24(header, 14, width - 1);
+    writeUint24(header, 17, height - 1);
+    writeUint24(header, 20, Math.max(1, Math.min(0xffffff, Math.round(frame.duration || 100))));
+    header[23] = 0x02; // Full composited frame: replace instead of alpha-blending.
+    chunks.push(header, frame.imageChunks);
+    if (chunkSize % 2) chunks.push(Uint8Array.of(0));
+    bytes += 8 + chunkSize + (chunkSize % 2);
   });
-
-  const body = concat([fourCC('WEBP'), ...chunks]);
-  const file = new Uint8Array(8 + body.length);
-  file.set(fourCC('RIFF'), 0);
-  new DataView(file.buffer).setUint32(4, body.length, true);
-  file.set(body, 8);
-  return new Blob([file], { type: 'image/webp' });
+  const riff = new Uint8Array(8);
+  riff.set(fourCC('RIFF'));
+  new DataView(riff.buffer).setUint32(4, bytes, true);
+  return new Blob([riff, ...chunks], { type: 'image/webp' });
 }
 
 function canvasToWebP(canvas, quality) {
@@ -82,14 +91,41 @@ function canvasToWebP(canvas, quality) {
   }, 'image/webp', quality / 100));
 }
 
+export async function getGifDimensions(file) {
+  if (file.size > maxGifFileBytes) throw new Error('GIF input must be 128 MB or smaller.');
+  const bytes = await file.slice(0, 10).arrayBuffer();
+  if (bytes.byteLength !== 10 || !/^GIF8[79]a$/.test(String.fromCharCode(...new Uint8Array(bytes, 0, 6)))) {
+    throw new Error('This file does not have a readable GIF header.');
+  }
+  const header = new DataView(bytes);
+  const width = header.getUint16(6, true);
+  const height = header.getUint16(8, true);
+  if (!width || !height || width > 16383 || height > 16383 || width * height > maxGifFramePixels) {
+    throw new Error('GIF dimensions must be at most 16,383 px per side and 40 megapixels.');
+  }
+  return { width, height };
+}
+
 export async function convertAnimatedGif(file, quality, dimensions) {
+  const source = await getGifDimensions(file);
   const gif = parseGIF(await file.arrayBuffer());
-  const frames = decompressFrames(gif, true);
+  const frames = gif.frames.filter((frame) => frame.image);
   if (!frames.length) throw new Error('This GIF does not contain any readable frames.');
+  if (frames.length > maxGifFrames) throw new Error('GIF input must contain 1,500 frames or fewer.');
+  let workPixels = 0;
+  const outputPixels = dimensions.width * dimensions.height;
+  for (const { image } of frames) {
+    const { width, height, left, top } = image.descriptor;
+    const { minCodeSize } = image.data;
+    if (!width || !height || left + width > source.width || top + height > source.height ||
+      !Number.isInteger(minCodeSize) || minCodeSize < 2 || minCodeSize > 8) throw new Error('The GIF contains an invalid frame.');
+    workPixels += width * height + outputPixels;
+    if (workPixels > maxGifWorkPixels) throw new Error('This GIF has too many pixels across its frames. Try a smaller output size or a shorter GIF.');
+  }
 
   const sourceCanvas = document.createElement('canvas');
-  sourceCanvas.width = gif.lsd.width;
-  sourceCanvas.height = gif.lsd.height;
+  sourceCanvas.width = source.width;
+  sourceCanvas.height = source.height;
   const sourceContext = sourceCanvas.getContext('2d');
   const patchCanvas = document.createElement('canvas');
   const patchContext = patchCanvas.getContext('2d');
@@ -97,13 +133,16 @@ export async function convertAnimatedGif(file, quality, dimensions) {
   outputCanvas.width = dimensions.width;
   outputCanvas.height = dimensions.height;
   const outputContext = outputCanvas.getContext('2d', { alpha: true });
+  if (!sourceContext || !patchContext || !outputContext) throw new Error('The browser could not allocate a canvas for this GIF.');
   outputContext.imageSmoothingEnabled = true;
   outputContext.imageSmoothingQuality = 'high';
 
   const encodedFrames = [];
+  let outputBytes = 30;
   let previousFrame = null;
   let restoreImage = null;
-  for (const frame of frames) {
+  for (const encodedFrame of frames) {
+    const frame = decompressFrame(encodedFrame, gif.gct, true);
     if (previousFrame?.disposalType === 2) {
       sourceContext.clearRect(previousFrame.dims.left, previousFrame.dims.top, previousFrame.dims.width, previousFrame.dims.height);
     } else if (previousFrame?.disposalType === 3 && restoreImage) {
@@ -121,8 +160,11 @@ export async function convertAnimatedGif(file, quality, dimensions) {
     outputContext.clearRect(0, 0, outputCanvas.width, outputCanvas.height);
     outputContext.drawImage(sourceCanvas, 0, 0, outputCanvas.width, outputCanvas.height);
     const frameBlob = await canvasToWebP(outputCanvas, quality);
-    encodedFrames.push({ duration: frame.delay, imageChunks: extractWebPImageChunks(await frameBlob.arrayBuffer()) });
-    previousFrame = frame;
+    const imageChunks = extractWebPImageChunks(await frameBlob.arrayBuffer());
+    outputBytes += 24 + imageChunks.length + (imageChunks.length % 2);
+    if (outputBytes > maxAnimationBytes) throw new Error('This animation exceeds the 256 MB output limit. Try a smaller output size.');
+    encodedFrames.push({ duration: frame.delay, imageChunks });
+    previousFrame = { dims: frame.dims, disposalType: frame.disposalType };
   }
   return assembleAnimatedWebP(encodedFrames, dimensions.width, dimensions.height);
 }

@@ -38,4 +38,8 @@ test('download names use a custom base name and retain the selected format', () 
 test('download names remove unsafe path characters and fall back when blank', () => {
   assert.equal(downloadName('original.gif', 'webp', 'folder/name:*'), 'folder_name__.webp');
   assert.equal(downloadName('original.gif', 'avif', '   '), 'original.avif');
+  assert.equal(downloadName('folder\\original.gif', 'webp'), 'folder_original.webp');
+  assert.equal(downloadName('CON.gif', 'webp'), '_CON.webp');
+  assert.equal(downloadName('original.gif', 'webp', 'lpt².backup'), '_lpt².backup.webp');
+  assert.equal(downloadName('.gif', 'webp'), 'image.webp');
 });

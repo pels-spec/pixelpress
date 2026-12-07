@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import JSZip from 'jszip';
 import {
   Archive,
   Check,
@@ -21,13 +20,14 @@ import {
 } from 'lucide-react';
 import './styles.css';
 import { downloadName, resizeDimensions } from './resize.js';
-import { convertAnimatedGif } from './animated-webp.js';
-import { downloadBlob, fileAccept, formatBytes, formatLabels, isVideo, mediaType, outputFormats, supportedFormat } from './files.js';
+import { convertAnimatedGif, getGifDimensions } from './animated-webp.js';
+import { downloadBlob, fileAccept, formatBytes, formatLabels, isVideo, mediaType, outputFormats, prepareInPairs, supportedFormat } from './files.js';
 import { saveConversion } from './library.js';
 import Library from './Library.jsx';
 import VideoEditor from './VideoEditor.jsx';
 
 const defaultClip = { start: '', duration: '', fps: 12 };
+let nativeAvifSupport;
 
 function currentScreen() {
   if (window.location.hash === '#library') return 'library';
@@ -44,6 +44,15 @@ async function getDimensions(file) {
 
 async function canvasToBlob(canvas, type, quality) {
   return new Promise((resolve) => canvas.toBlob(resolve, type, quality));
+}
+
+function supportsNativeAvif() {
+  if (!nativeAvifSupport) {
+    const probe = document.createElement('canvas');
+    probe.width = probe.height = 1;
+    nativeAvifSupport = canvasToBlob(probe, 'image/avif', 0.8).then((blob) => blob?.type === 'image/avif');
+  }
+  return nativeAvifSupport;
 }
 
 async function convertImage(file, type, format, quality, dimensions) {
@@ -68,8 +77,10 @@ async function convertImage(file, type, format, quality, dimensions) {
     return blob;
   }
 
-  const nativeBlob = await canvasToBlob(canvas, 'image/avif', quality / 100);
-  if (nativeBlob?.type === 'image/avif') return nativeBlob;
+  if (await supportsNativeAvif()) {
+    const nativeBlob = await canvasToBlob(canvas, 'image/avif', quality / 100);
+    if (nativeBlob?.type === 'image/avif') return nativeBlob;
+  }
 
   const { encode } = await import('@jsquash/avif');
   const imageData = context.getImageData(0, 0, canvas.width, canvas.height);
@@ -127,7 +138,7 @@ function QueueThumbnail({ image }) {
   return <div className="thumbnail-wrap">
     {isVideo(image.type)
       ? unavailable ? <Film aria-label="Video" size={21} /> : <video src={image.previewUrl} preload="metadata" muted playsInline aria-hidden="true" onError={() => setUnavailable(true)} />
-      : <img src={image.previewUrl} alt="" />}
+      : <img src={image.previewUrl} alt="" loading="lazy" decoding="async" />}
   </div>;
 }
 
@@ -147,6 +158,7 @@ function App() {
   const mainRef = useRef(null);
   const convertingRef = useRef(false);
   const previewUrls = useRef(new Set());
+  const queueVersion = useRef(0);
   const shouldFocusPage = useRef(false);
 
   const isConverting = Boolean(conversionProgress);
@@ -194,12 +206,13 @@ function App() {
     if (!validFiles.length) return;
 
     if (screen !== 'converter') window.location.hash = 'converter';
+    const version = queueVersion.current;
     setAddingFiles((current) => current + validFiles.length);
-    const prepared = await Promise.allSettled(validFiles.map(async ({ file, type }) => {
+    const prepared = await prepareInPairs(validFiles, async ({ file, type }) => {
       const source = file.type === type ? file : file.slice(0, file.size, type);
       const dimensions = isVideo(type)
         ? await (await import('./video.js')).getVideoDetails(source, type)
-        : await getDimensions(source);
+        : type === 'image/gif' ? await getGifDimensions(source) : await getDimensions(source);
       return {
         id: crypto.randomUUID(),
         file,
@@ -218,9 +231,13 @@ function App() {
         outputSize: 0,
         error: '',
       };
-    }));
+    });
     setAddingFiles((current) => current - validFiles.length);
     const added = prepared.filter((result) => result.status === 'fulfilled').map((result) => result.value);
+    if (version !== queueVersion.current) {
+      added.forEach(({ previewUrl }) => URL.revokeObjectURL(previewUrl));
+      return;
+    }
     setImages((current) => [...current, ...added]);
     const unreadable = prepared.flatMap((result, index) => result.status === 'rejected'
       ? [`${validFiles[index].file.name} (${result.reason?.message || 'could not read file'})`]
@@ -259,13 +276,13 @@ function App() {
   const removeImage = (id) => setImages((current) => current.filter((image) => image.id !== id));
 
   const clearAll = () => {
+    queueVersion.current++;
     setImages([]);
     setNotice('');
   };
 
   const storeResult = async (entry, image, blob) => {
     await saveConversion(entry, image.source, blob);
-    setLibraryRevision((current) => current + 1);
   };
 
   const retrySave = async (image) => {
@@ -275,6 +292,7 @@ function App() {
     updateSave({ saving: true });
     try {
       await storeResult(entry, image, image.outputBlob);
+      setLibraryRevision((current) => current + 1);
       updateSave({ saving: false, savePending: null });
       setNotice(`Saved ${entry.output.name} to your Library.`);
     } catch {
@@ -320,6 +338,7 @@ function App() {
           updateTarget({ status: 'error', error: error.message || 'Conversion failed.' });
         }
       }
+      if (saved) setLibraryRevision((current) => current + 1);
       setNotice([
         saved ? `Saved ${saved} ${saved === 1 ? 'conversion' : 'conversions'} to your Library.` : '',
         converted > saved ? `${converted - saved} could not be saved. Download the converted files or retry saving.` : '',
@@ -339,6 +358,7 @@ function App() {
     if (!readyImages.length) return;
     setIsZipping(true);
     try {
+      const { default: JSZip } = await import('jszip');
       const zip = new JSZip();
       const usedNames = new Set();
       readyImages.forEach((image) => {

@@ -9,6 +9,10 @@ using System.Threading;
 class Program
 {
     const int Port = 43172;
+    const int MaxConnections = 32;
+    const int MaxHeaderBytes = 16384;
+    const int HeaderDeadlineMilliseconds = 5000;
+    static readonly SemaphoreSlim requestSlots = new SemaphoreSlim(MaxConnections);
     static string root;
 
     static int Main(string[] args)
@@ -22,7 +26,7 @@ class Program
             string url = "http://127.0.0.1:" + Port + "/";
             var listener = new TcpListener(IPAddress.Loopback, Port);
             listener.ExclusiveAddressUse = true;
-            try { listener.Start(); }
+            try { listener.Start(MaxConnections); }
             catch (SocketException error)
             {
                 if (error.SocketErrorCode != SocketError.AddressAlreadyInUse && error.SocketErrorCode != SocketError.AccessDenied)
@@ -40,7 +44,16 @@ class Program
             while (true)
             {
                 var client = listener.AcceptTcpClient();
-                ThreadPool.QueueUserWorkItem(delegate { Serve(client); });
+                if (!requestSlots.Wait(0))
+                {
+                    client.Close();
+                    continue;
+                }
+                ThreadPool.QueueUserWorkItem(delegate
+                {
+                    try { Serve(client); }
+                    finally { requestSlots.Release(); }
+                });
             }
         }
         catch (Exception error)
@@ -61,47 +74,72 @@ class Program
         {
             try
             {
-                client.ReceiveTimeout = 5000;
+                client.ReceiveTimeout = HeaderDeadlineMilliseconds;
                 client.SendTimeout = 10000;
                 using (var stream = client.GetStream())
                 {
                     // Read only a bounded HTTP header; every response closes its connection.
                     var header = new StringBuilder();
-                    while (header.Length < 16384)
+                    var elapsed = Stopwatch.StartNew();
+                    while (header.Length < MaxHeaderBytes && elapsed.ElapsedMilliseconds < HeaderDeadlineMilliseconds)
                     {
                         int next = stream.ReadByte();
                         if (next < 0) return;
                         header.Append((char)next);
                         if (header.Length >= 4 && header.ToString(header.Length - 4, 4) == "\r\n\r\n") break;
                     }
-                    if (!header.ToString().EndsWith("\r\n\r\n"))
-                    { Reply(stream, "431 Request Header Fields Too Large", "text/plain", new byte[0], false); return; }
-                    string[] request = header.ToString().Split('\r')[0].Split(' ');
+                    string headers = header.ToString();
+                    if (!headers.EndsWith("\r\n\r\n", StringComparison.Ordinal))
+                    {
+                        Reply(stream, header.Length == MaxHeaderBytes ? "431 Request Header Fields Too Large" : "408 Request Timeout", "text/plain", 0);
+                        return;
+                    }
+                    string[] lines = headers.Split(new[] { "\r\n" }, StringSplitOptions.None);
+                    string[] request = lines[0].Split(' ');
                     if (request.Length != 3 || !request[1].StartsWith("/"))
-                    { Reply(stream, "400 Bad Request", "text/plain", new byte[0], false); return; }
+                    { Reply(stream, "400 Bad Request", "text/plain", 0); return; }
+                    if (!IsLocalHost(lines))
+                    { Reply(stream, "403 Forbidden", "text/plain", 0); return; }
                     bool head = request[0] == "HEAD";
                     if (request[0] != "GET" && !head)
-                    { Reply(stream, "405 Method Not Allowed", "text/plain", new byte[0], false); return; }
+                    { Reply(stream, "405 Method Not Allowed", "text/plain", 0); return; }
                     string path = Uri.UnescapeDataString(request[1].Split('?')[0]);
                     if (path == "/") path = "/index.html";
                     string file = Path.GetFullPath(Path.Combine(root, path.TrimStart('/').Replace('/', Path.DirectorySeparatorChar)));
                     if (path.Contains(":") || !file.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
-                    { Reply(stream, "403 Forbidden", "text/plain", new byte[0], head); return; }
+                    { Reply(stream, "403 Forbidden", "text/plain", 0); return; }
                     if (!File.Exists(file))
-                    { Reply(stream, "404 Not Found", "text/plain", new byte[0], head); return; }
-                    Reply(stream, "200 OK", Mime(Path.GetExtension(file)), File.ReadAllBytes(file), head);
+                    { Reply(stream, "404 Not Found", "text/plain", 0); return; }
+                    using (var content = File.OpenRead(file))
+                    {
+                        Reply(stream, "200 OK", Mime(Path.GetExtension(file)), content.Length);
+                        if (!head) content.CopyTo(stream);
+                    }
                 }
             }
             catch (Exception) { /* A disconnected or malformed client must not stop the server. */ }
         }
     }
 
-    static void Reply(Stream stream, string status, string mime, byte[] body, bool head)
+    static bool IsLocalHost(string[] headers)
+    {
+        string host = null;
+        for (int index = 1; index < headers.Length; index++)
+        {
+            if (!headers[index].StartsWith("Host:", StringComparison.OrdinalIgnoreCase)) continue;
+            if (host != null) return false;
+            host = headers[index].Substring(5).Trim();
+        }
+        return String.Equals(host, "127.0.0.1:" + Port, StringComparison.OrdinalIgnoreCase)
+            || String.Equals(host, "localhost:" + Port, StringComparison.OrdinalIgnoreCase);
+    }
+
+    static void Reply(Stream stream, string status, string mime, long contentLength)
     {
         byte[] header = Encoding.ASCII.GetBytes("HTTP/1.1 " + status + "\r\nContent-Type: " + mime +
-            "\r\nContent-Length: " + body.Length + "\r\nConnection: close\r\nCache-Control: no-cache\r\nX-Content-Type-Options: nosniff\r\n\r\n");
+            "\r\nContent-Length: " + contentLength + "\r\nConnection: close\r\nCache-Control: no-cache" +
+            "\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\n\r\n");
         stream.Write(header, 0, header.Length);
-        if (!head) stream.Write(body, 0, body.Length);
     }
 
     static string Mime(string extension)
@@ -112,6 +150,7 @@ class Program
             case ".js": case ".mjs": return "text/javascript; charset=utf-8";
             case ".css": return "text/css; charset=utf-8";
             case ".json": case ".map": return "application/json";
+            case ".webmanifest": return "application/manifest+json";
             case ".wasm": return "application/wasm";
             case ".svg": return "image/svg+xml";
             case ".png": return "image/png";

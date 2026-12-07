@@ -46,8 +46,15 @@ async function withVideo(file, type, outputNames, run) {
   }
 }
 
-export async function probeVideo(engine, input, destination) {
-  await engine.ffprobe(['-v', 'error', '-show_streams', '-show_format', '-of', 'json', '-o', destination, input]);
+export function videoInputOptions(type) {
+  const format = type === 'video/webm' ? ['-f', 'matroska'] : ['-f', 'mov', '-enable_drefs', '0'];
+  return ['-protocol_whitelist', 'file', ...format];
+}
+
+export async function probeVideo(engine, input, destination, type = 'video/mp4') {
+  await engine.ffprobe([
+    '-v', 'error', ...videoInputOptions(type), '-show_streams', '-show_format', '-of', 'json', '-o', destination, input,
+  ]);
   const metadata = await engine.readFile(destination, 'utf8').catch(() => '');
   if (!metadata) throw new Error('The video could not be read.');
   const { streams = [], format = {} } = JSON.parse(metadata);
@@ -68,7 +75,7 @@ export async function probeVideo(engine, input, destination) {
 
 export function getVideoDetails(file, type) {
   return withVideo(file, type, ['metadata.json'], (engine, input, work) =>
-    probeVideo(engine, input, `${work}/metadata.json`));
+    probeVideo(engine, input, `${work}/metadata.json`, type));
 }
 
 export function videoClip(clip, sourceDuration) {
@@ -120,7 +127,7 @@ function av1Video(frames, width, height, fps) {
   return new Blob(parts);
 }
 
-async function encodeAnimatedAvif(engine, input, work, output, { width, height }, clip, quality, filter, message) {
+async function encodeAnimatedAvif(engine, input, work, output, { width, height }, clip, quality, filter, message, inputOptions) {
   const worker = new Worker(new URL('./video-avif.worker.js', import.meta.url), { type: 'module' });
   const { start, duration, fps } = clip;
   const rawPath = `${work}/frames.rgba`;
@@ -133,7 +140,7 @@ async function encodeAnimatedAvif(engine, input, work, output, { width, height }
       const frameCount = Math.min(framesPerBatch, desiredFrames - frames.length);
       const seek = start + frames.length / fps;
       await encode(engine, [
-        '-ss', String(seek), '-i', input, '-map', '0:V:0', '-vf', `${filter},format=rgb24`,
+        '-ss', String(seek), ...inputOptions, '-i', input, '-map', '0:V:0', '-vf', `${filter},format=rgb24`,
         '-frames:v', String(frameCount), '-pix_fmt', 'rgba', '-c:v', 'rawvideo', '-f', 'rawvideo', rawPath,
       ], message);
       const raw = await engine.readFile(rawPath);
@@ -166,14 +173,15 @@ export async function convertVideo(file, type, format, quality, dimensions, clip
   const { start, duration, fps } = range;
   const outputName = `animation.${format}`;
   const filter = `fps=${fps}:round=up:eof_action=pass,scale=${dimensions.width}:${dimensions.height}:flags=lanczos,setsar=1`;
-  const inputArgs = [...(start > 0 ? ['-ss', String(start)] : []), '-i'];
+  const inputOptions = videoInputOptions(type);
+  const inputArgs = [...(start > 0 ? ['-ss', String(start)] : []), ...inputOptions, '-i'];
   const lengthArgs = duration === null ? [] : ['-t', String(duration)];
 
   return withVideo(file, type, [outputName, 'palette.png', 'frames.rgba'], async (engine, input, work) => {
     const output = `${work}/${outputName}`;
     const message = 'The video could not be converted. Check the clip range or try smaller dimensions.';
     if (format === 'avif') {
-      await encodeAnimatedAvif(engine, input, work, output, dimensions, range, quality, filter, message);
+      await encodeAnimatedAvif(engine, input, work, output, dimensions, range, quality, filter, message, inputOptions);
     } else if (format === 'gif') {
       const palette = `${work}/palette.png`;
       const paletteFilter = `${filter}${duration === null ? '' : `,trim=duration=${duration}`},palettegen`;
