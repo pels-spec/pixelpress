@@ -150,7 +150,6 @@ class Program
             case ".js": case ".mjs": return "text/javascript; charset=utf-8";
             case ".css": return "text/css; charset=utf-8";
             case ".json": case ".map": return "application/json";
-            case ".webmanifest": return "application/manifest+json";
             case ".wasm": return "application/wasm";
             case ".svg": return "image/svg+xml";
             case ".png": return "image/png";

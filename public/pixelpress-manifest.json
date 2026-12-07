@@ -2,7 +2,7 @@
   "id": "/",
   "name": "PixelPress",
   "short_name": "PixelPress",
-  "description": "Private image and video conversion with a local library.",
+  "description": "Private image and video conversion, editing, and a local library.",
   "start_url": "/#converter",
   "scope": "/",
   "display": "standalone",
