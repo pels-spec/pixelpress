@@ -1,8 +1,9 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Clapperboard, Copy, Download, Film, LoaderCircle, Plus, Scissors, Trash2, Zap } from 'lucide-react';
+import { ArrowDown, ArrowUp, Clapperboard, Copy, Download, Film, LoaderCircle, Plus, Scissors, Sparkles, Trash2, Zap } from 'lucide-react';
 import { downloadBlob, isVideo, mediaType, prepareInPairs } from './files.js';
 import { CropFields, EditorVersions, OverlayFields, VersionExportOptions, versionClip } from './EditorVersions.jsx';
 import { versionLayouts } from './editor-framing.js';
+import MotionEditor from './MotionEditor.jsx';
 
 const cropDefaults = { x: '', y: '', width: '', height: '' };
 const videoAccept = 'video/mp4,video/webm,.mp4,.webm';
@@ -50,6 +51,7 @@ function CropPreview({ clip, url, videoRef, syncPreview }) {
 }
 
 export default function VideoEditor({ hidden, mainRef, onConvert }) {
+  const [mode, setMode] = useState('motion');
   const [clips, setClips] = useState([]);
   const [selectedId, setSelectedId] = useState(null);
   const [music, setMusic] = useState(null);
@@ -241,11 +243,21 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
     }
   };
 
-  return <main className="library-screen editor-screen" hidden={hidden} ref={mainRef} tabIndex={-1}>
+  const motion = mode === 'motion';
+  return <main className={`library-screen editor-screen${motion ? ' motion-mode' : ''}`} hidden={hidden} ref={mainRef} tabIndex={-1}>
     <header className="library-heading">
-      <div><h1>Video Editor</h1><p>Arrange clips, add text and music, and export for landscape or portrait.</p></div>
-      <button className="ghost-button" onClick={() => picker.current?.click()} disabled={busy}><Plus size={17} /> Add videos</button>
+      <div>
+        <h1>Video Editor</h1>
+        <p>{motion ? 'Animate images, text and shapes with keyframes, loops and slow-motion sections.' : 'Arrange clips, add text and music, and export for landscape or portrait.'}</p>
+        <div className="editor-mode-switch" role="group" aria-label="Editor mode">
+          <button type="button" aria-pressed={motion} onClick={() => setMode('motion')}><Sparkles size={16} /> Motion</button>
+          <button type="button" aria-pressed={!motion} onClick={() => setMode('clips')}><Film size={16} /> Clips{clips.length > 0 && <span className="queue-count">{clips.length}</span>}</button>
+        </div>
+      </div>
+      {!motion && <button className="ghost-button" onClick={() => picker.current?.click()} disabled={busy}><Plus size={17} /> Add videos</button>}
     </header>
+    <MotionEditor hidden={hidden || !motion} onConvert={onConvert} onAddToClips={(file) => { setMode('clips'); add([file]); }} />
+    {!motion && <>
     <input ref={picker} type="file" accept={videoAccept} multiple hidden onChange={(event) => {
       add(event.target.files);
       event.target.value = '';
@@ -345,5 +357,6 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
         </div>}
       </section>
     </div>}
+    </>}
   </main>;
 }

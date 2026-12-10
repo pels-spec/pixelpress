@@ -26,7 +26,21 @@ PixelPress loads its video encoder from the local app files and processes the vi
 
 ## Video Editor
 
-Open **Video Editor** and add one or more MP4 or WebM files. Use the timeline to select, reorder, duplicate, or remove clips. Set a clip's in and out points, or use **Split at playhead** in the source preview. To remove a section in the middle, split at both ends and remove the resulting middle clip.
+The Video Editor has two modes: **Motion** creates an animated video from images, text, and shapes. **Clips** edits existing videos.
+
+### Motion
+
+Add images (PNG, JPG, WebP, GIF, or SVG), text, rectangles, or ellipses with the toolbar, or drop images onto the stage. Drag a layer on the stage to move it, a corner handle to scale it, or the round handle to rotate it (hold Shift to snap to 15°). The timeline lists the layers from front to back. Drag a layer's name to change its stacking order, and use the eye and lock buttons to hide or lock it. Drag a layer's bar to move it in time, or drag the bar's ends to set when it appears and disappears.
+
+To animate a property, select the layer, move the playhead, and click ◇ next to the property in the inspector or in the timeline. After a property has a keyframe, changing it at another time adds a keyframe there. Turn on **Auto-key** to add a keyframe for any property you change. Drag a keyframe to retime it. Hold Alt to turn off snapping. Double-click a track to add a keyframe. Click the curve between two keyframes to choose its easing: linear, ease in, ease out, ease in and out, overshoot, bounce, elastic, or hold. The **Animate** presets add common moves such as fades, slides, pop and bounce entrances, and spin, pulse, and float loops.
+
+Click ⟳ on a track to repeat or ping-pong its keyframes. Faded keyframes show the repeats. Set **Plays** on a selected keyframe to stop the loop after a number of plays. Drag across the **Speed** lane to make a section of the whole video play slower or faster. Choose its speed in the inspector. The time it adds or removes is shown as **plays** in the timeline toolbar.
+
+Use **Space** to play or pause, **,** and **.** to step through frames, **Delete** to remove the selection, and **Ctrl+Z** and **Ctrl+Shift+Z** to undo and redo. **Save project** downloads a `.json` file that includes the images, and **Open project** loads it again. **Export MP4** renders every frame on the device. From the result, download the MP4, add it to the clip timeline, or open it in the Converter to make a GIF, WebP, or AVIF animation.
+
+### Clips
+
+Open **Clips** and add one or more MP4 or WebM files. Use the timeline to select, reorder, duplicate, or remove clips. Set a clip's in and out points, or use **Split at playhead** in the source preview. To remove a section in the middle, split at both ends and remove the resulting middle clip.
 
 Crop each clip with pixel coordinates, add a text overlay, and choose a cut or crossfade between clips. Add a music file, set its volume, and choose whether to keep the original clip audio. **Render MP4** creates a local preview. Download it or use **Open in Converter** to make an animation. The editing timeline stays open while you switch tabs in PixelPress. Download the rendered file before closing or reloading the app.
 

@@ -1,0 +1,269 @@
+import React, { useState } from 'react';
+import {
+  ArrowDown, ArrowUp, Circle, Copy, Diamond, FolderOpen, Gauge, ImagePlus, Sparkles, Square, Trash2, Type, X,
+} from 'lucide-react';
+import {
+  animatableProps, compositionSizes, easings, keyAt, layerTypes, layerValues, loopModes, outputDuration,
+  presets, propInfo, speedChoices, sortKeys,
+} from './motion.js';
+import { fontFamilies } from './motion-render.js';
+import { dragPointer, formatMs, gesture, round } from './motion-ui.js';
+
+export const typeIcons = { image: ImagePlus, text: Type, rect: Square, ellipse: Circle };
+
+export function NumField({ label, value, onChange, step = 1, min, max, unit, keyState, onKey, title }) {
+  const [draft, setDraft] = useState(null);
+  const clamp = (n) => Math.min(max ?? Infinity, Math.max(min ?? -Infinity, n));
+  const scrub = (event) => {
+    const start = Number(value) || 0;
+    const key = gesture();
+    dragPointer(event, (dx, dy, e) => onChange(clamp(round(start + Math.round(dx / 2) * step * (e.shiftKey ? 10 : 1))), key));
+  };
+  return <div className={`mf-field ${keyState === 'on' ? 'is-key' : keyState === 'animated' ? 'is-animated' : ''}`}>
+    <span className="mf-scrub" onPointerDown={scrub} title={title ?? `Drag to change ${label.toLowerCase()}`}>{label}</span>
+    <input type="number" aria-label={label} step={step} min={min} max={max} value={draft ?? round(Number(value) || 0)}
+      onChange={(event) => {
+        setDraft(event.target.value);
+        const number = Number(event.target.value);
+        if (event.target.value !== '' && Number.isFinite(number)) onChange(clamp(number), `type-${label}`);
+      }}
+      onBlur={() => setDraft(null)} />
+    {unit && <span className="mf-unit">{unit}</span>}
+    {onKey && <button type="button" className={`mf-key ${keyState ?? ''}`} onClick={onKey}
+      title={keyState === 'on' ? 'Remove keyframe at playhead' : 'Add keyframe at playhead'}
+      aria-label={`${keyState === 'on' ? 'Remove' : 'Add'} ${label} keyframe`} aria-pressed={keyState === 'on'}>
+      <Diamond size={12} fill={keyState === 'on' ? 'currentColor' : 'none'} />
+    </button>}
+  </div>;
+}
+
+export function EaseCurve({ name, size = 28 }) {
+  const fn = easings[name]?.fn ?? easings.linear.fn;
+  const points = Array.from({ length: 25 }, (_, i) => {
+    const t = i / 24;
+    return `${2 + t * (size - 4)},${size * 0.8 - fn(t) * size * 0.6}`;
+  }).join(' ');
+  return <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden="true" className="ease-curve">
+    <polyline points={points} fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinejoin="round" />
+  </svg>;
+}
+
+function Section({ title, children, aside }) {
+  return <section className="mi-section">
+    <h3>{title}{aside}</h3>
+    {children}
+  </section>;
+}
+
+function ColorField({ label, value, onChange }) {
+  return <label className="mi-color">{label}<span><input type="color" value={value} onChange={(event) => onChange(event.target.value)} /><code>{value}</code></span></label>;
+}
+
+function ZonePanel({ doc, zone, update, onClose }) {
+  const index = doc.zones.indexOf(zone);
+  const previousEnd = doc.zones[index - 1]?.end ?? 0;
+  const nextStart = doc.zones[index + 1]?.start ?? doc.comp.duration;
+  const change = (patch, key) => update((current) => ({
+    ...current, zones: current.zones.map((item) => item.id === zone.id ? { ...item, ...patch } : item),
+  }), key);
+  const length = zone.end - zone.start;
+  return <div className="motion-inspector">
+    <header className="mi-header"><Gauge size={17} /><h2>Speed section</h2><button className="icon-button" aria-label="Close" onClick={onClose}><X size={16} /></button></header>
+    <Section title="Playback speed">
+      <div className="mi-chips">
+        {speedChoices.map((speed) => <button key={speed} aria-pressed={zone.speed === speed} onClick={() => change({ speed })}>{speed}×</button>)}
+      </div>
+      <label className="editor-label">Custom speed <strong>{zone.speed}×</strong>
+        <input className="range" type="range" min="0.1" max="4" step="0.05" value={zone.speed}
+          style={{ '--range-progress': `${(zone.speed - 0.1) / 3.9 * 100}%` }}
+          onChange={(event) => change({ speed: Number(event.target.value) }, `speed-${zone.id}`)} />
+      </label>
+      <p className="editor-help">This {formatMs(length)} section plays in {formatMs(length / zone.speed)}. {zone.speed < 1 ? 'Everything inside it moves in slow motion.' : 'Everything inside it moves faster.'}</p>
+    </Section>
+    <Section title="Range">
+      <div className="mi-grid">
+        <NumField label="Start" unit="ms" step={10} min={previousEnd} max={zone.end - 10} value={zone.start} onChange={(start, key) => change({ start }, key)} />
+        <NumField label="End" unit="ms" step={10} min={zone.start + 10} max={nextStart} value={zone.end} onChange={(end, key) => change({ end }, key)} />
+      </div>
+    </Section>
+    <button className="secondary-button full" onClick={() => { update((current) => ({ ...current, zones: current.zones.filter((item) => item.id !== zone.id) })); onClose(); }}>
+      <Trash2 size={15} /> Remove speed section
+    </button>
+  </div>;
+}
+
+function KeyPanel({ layer, selectionKey, updateLayer, setSelection }) {
+  const track = layer.tracks[selectionKey.prop];
+  const key = track?.keys.find((item) => item.id === selectionKey.id);
+  if (!key) return null;
+  const info = propInfo[selectionKey.prop];
+  const isLast = track.keys[track.keys.length - 1] === key;
+  const changeKey = (patch, gestureKey) => updateLayer(layer.id, (current) => {
+    const currentTrack = current.tracks[selectionKey.prop];
+    const keys = sortKeys(currentTrack.keys.map((item) => item.id === key.id ? { ...item, ...patch } : item));
+    return { ...current, tracks: { ...current.tracks, [selectionKey.prop]: { ...currentTrack, keys } } };
+  }, gestureKey);
+  const changeTrack = (patch) => updateLayer(layer.id, (current) => ({
+    ...current, tracks: { ...current.tracks, [selectionKey.prop]: { ...current.tracks[selectionKey.prop], ...patch } },
+  }));
+  return <Section title={`Keyframe · ${info.label}`} aside={<button className="icon-button" aria-label="Deselect keyframe" onClick={() => setSelection((current) => ({ ...current, key: null }))}><X size={15} /></button>}>
+    <div className="mi-grid">
+      <NumField label="Time" unit="ms" step={10} min={0} value={key.t} onChange={(t, g) => changeKey({ t: Math.round(t) }, g)} />
+      <NumField label="Value" unit={info.unit} step={info.step} min={info.min} max={info.max} value={key.v} onChange={(v, g) => changeKey({ v }, g)} />
+    </div>
+    <label className="editor-label">{isLast ? 'Easing (used when the track loops)' : 'Easing to the next keyframe'}
+      <div className="mi-ease-list" role="radiogroup">
+        {Object.entries(easings).map(([name, { label }]) => <button key={name} role="radio" aria-checked={key.ease === name} title={label} onClick={() => changeKey({ ease: name })}>
+          <EaseCurve name={name} /><span>{label}</span>
+        </button>)}
+      </div>
+    </label>
+    <div className="mi-grid">
+      <label className="editor-label">Loop this track
+        <select value={track.loop ?? 'none'} onChange={(event) => changeTrack({ loop: event.target.value })}>
+          {Object.entries(loopModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+        </select>
+      </label>
+      {track.loop && track.loop !== 'none' && <NumField label="Plays" title="Total plays. 0 repeats until the layer ends." min={0} step={1} value={track.repeat ?? 0} onChange={(repeat) => changeTrack({ repeat: Math.round(repeat) })} />}
+    </div>
+    {track.loop && track.loop !== 'none' && <p className="editor-help">{track.repeat > 0 ? `Plays ${track.repeat} times, then holds.` : 'Repeats until the layer ends.'} Faded diamonds on the timeline show the repeats.</p>}
+  </Section>;
+}
+
+function CompositionPanel({ doc, changeComp, onExample }) {
+  const { comp } = doc;
+  const sizeKey = `${comp.width}x${comp.height}`;
+  const total = outputDuration(comp.duration, doc.zones);
+  return <div className="motion-inspector">
+    <header className="mi-header"><Sparkles size={17} /><h2>Composition</h2></header>
+    <Section title="Frame">
+      <label className="editor-label">Size
+        <select value={compositionSizes[sizeKey] ? sizeKey : 'custom'} onChange={(event) => {
+          if (event.target.value === 'custom') return;
+          const [width, height] = event.target.value.split('x').map(Number);
+          changeComp({ width, height });
+        }}>
+          {Object.entries(compositionSizes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          <option value="custom">Custom</option>
+        </select>
+      </label>
+      <div className="mi-grid">
+        <NumField label="W" unit="px" min={16} max={3840} value={comp.width} onChange={(width, key) => changeComp({ width: Math.round(width) }, key)} />
+        <NumField label="H" unit="px" min={16} max={3840} value={comp.height} onChange={(height, key) => changeComp({ height: Math.round(height) }, key)} />
+      </div>
+      <ColorField label="Background" value={comp.background} onChange={(background) => changeComp({ background }, 'background')} />
+    </Section>
+    <Section title="Time">
+      <div className="mi-grid">
+        <NumField label="Length" unit="ms" step={100} min={200} max={120000} value={comp.duration} onChange={(duration, key) => changeComp({ duration: Math.round(duration) }, key)} />
+        <label className="editor-label">Frame rate
+          <select value={comp.fps} onChange={(event) => changeComp({ fps: Number(event.target.value) })}>
+            {[24, 25, 30, 50, 60].map((fps) => <option key={fps} value={fps}>{fps} FPS</option>)}
+          </select>
+        </label>
+      </div>
+      {doc.zones.length > 0 && <p className="editor-help">Speed sections change the video length to {formatMs(total)}.</p>}
+    </Section>
+    <Section title="Tips">
+      <ul className="mi-tips">
+        <li>Select a layer, then click ◇ next to a property to keyframe it at the playhead.</li>
+        <li>Move the playhead and change the value: a new keyframe is added automatically.</li>
+        <li>Click the curve between two keyframes to pick its easing.</li>
+        <li>Use <b>⟳</b> on a track to repeat or ping-pong it.</li>
+        <li>Drag across the <b>Speed</b> lane to add a slow-motion section.</li>
+        <li><kbd>Space</kbd> play · <kbd>,</kbd> <kbd>.</kbd> step frames · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo</li>
+      </ul>
+      <button className="secondary-button full" onClick={onExample}><Sparkles size={15} /> Replace with the example</button>
+    </Section>
+  </div>;
+}
+
+export default function MotionInspector({
+  doc, time, selection, setSelection, layer, assets, setProps, updateLayer, update, toggleKey, applyPreset, changeComp,
+  onDuplicate, onRemove, onReorder, onReplaceImage, onExample,
+}) {
+  const zone = doc.zones.find((item) => item.id === selection.zoneId);
+  if (zone) return <ZonePanel doc={doc} zone={zone} update={update} onClose={() => setSelection((current) => ({ ...current, zoneId: null }))} />;
+  if (!layer) return <CompositionPanel doc={doc} changeComp={changeComp} onExample={onExample} />;
+
+  const values = layerValues(layer, time);
+  const index = doc.layers.indexOf(layer);
+  const props = animatableProps(layer);
+  const Icon = typeIcons[layer.type];
+  const keyState = (prop) => keyAt(layer.tracks[prop], time) ? 'on' : layer.tracks[prop]?.keys.length ? 'animated' : 'off';
+  const field = (prop, label) => {
+    const info = propInfo[prop];
+    return <NumField key={prop} label={label ?? info.label} unit={info.unit} step={info.step} min={info.min} max={info.max}
+      value={values[prop]} onChange={(value, key) => setProps(layer.id, { [prop]: value }, key)}
+      keyState={keyState(prop)} onKey={() => toggleKey(layer.id, prop)} />;
+  };
+  const selectionKey = selection.key?.layerId === layer.id ? selection.key : null;
+
+  return <div className="motion-inspector">
+    <header className="mi-header">
+      <Icon size={17} />
+      <input className="mi-name" aria-label="Layer name" value={layer.name} onChange={(event) => updateLayer(layer.id, (current) => ({ ...current, name: event.target.value }), `name-${layer.id}`)} />
+      <button className="icon-button" aria-label="Deselect layer" title="Show composition settings" onClick={() => setSelection({ layerId: null, key: null, zoneId: null })}><X size={16} /></button>
+    </header>
+    {layer.locked && <p className="editor-help">This layer is locked. Unlock it in the timeline to edit it.</p>}
+    <fieldset disabled={layer.locked} className="mi-fieldset">
+      {selectionKey && <KeyPanel layer={layer} selectionKey={selectionKey} updateLayer={updateLayer} setSelection={setSelection} />}
+
+      {layer.type === 'text' && <Section title="Text">
+        <label className="editor-label">Content<textarea rows={2} value={values.text} onChange={(event) => setProps(layer.id, { text: event.target.value }, `text-${layer.id}`)} /></label>
+        <div className="mi-grid">
+          <label className="editor-label">Font
+            <select value={values.fontFamily} onChange={(event) => setProps(layer.id, { fontFamily: event.target.value })}>
+              {Object.entries(fontFamilies).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+            </select>
+          </label>
+          <label className="editor-label">Weight
+            <select value={values.fontWeight} onChange={(event) => setProps(layer.id, { fontWeight: Number(event.target.value) })}>
+              {[400, 600, 700, 900].map((weight) => <option key={weight} value={weight}>{weight}</option>)}
+            </select>
+          </label>
+        </div>
+        <ColorField label="Color" value={values.color} onChange={(color) => setProps(layer.id, { color }, `color-${layer.id}`)} />
+      </Section>}
+      {(layer.type === 'rect' || layer.type === 'ellipse') && <Section title="Fill">
+        <ColorField label="Color" value={values.fill} onChange={(fill) => setProps(layer.id, { fill }, `fill-${layer.id}`)} />
+      </Section>}
+      {layer.type === 'image' && <Section title="Image">
+        <p className="editor-help mi-asset">{assets[layer.assetId]?.name ?? 'Image missing'}</p>
+        <button className="secondary-button full" onClick={onReplaceImage}><FolderOpen size={15} /> Replace image</button>
+      </Section>}
+
+      <Section title="Transform">
+        <div className="mi-grid">
+          {props.filter((prop) => prop !== 'fontSize' && prop !== 'radius').map((prop) => field(prop, { x: 'X', y: 'Y', width: 'W', height: 'H' }[prop]))}
+          {props.includes('fontSize') && field('fontSize', 'Size')}
+          {props.includes('radius') && field('radius', 'Radius')}
+        </div>
+      </Section>
+
+      <Section title="Animate">
+        <p className="editor-help">Adds keyframes starting at the playhead ({formatMs(time)}).</p>
+        <div className="mi-chips">
+          {Object.entries(presets).map(([name, { label }]) => <button key={name} onClick={() => applyPreset(name)}>{label}</button>)}
+        </div>
+      </Section>
+
+      <Section title="Layer timing">
+        <div className="mi-grid">
+          <NumField label="In" unit="ms" step={10} min={0} max={layer.end - 10} value={layer.start} onChange={(start, key) => updateLayer(layer.id, (current) => ({ ...current, start: Math.round(start) }), key)} />
+          <NumField label="Out" unit="ms" step={10} min={layer.start + 10} max={doc.comp.duration} value={layer.end} onChange={(end, key) => updateLayer(layer.id, (current) => ({ ...current, end: Math.round(end) }), key)} />
+        </div>
+      </Section>
+    </fieldset>
+
+    <Section title="Arrange">
+      <div className="editor-actions">
+        <button className="icon-button" title="Bring forward" aria-label="Bring forward" disabled={index <= 0} onClick={() => onReorder(layer.id, index - 1)}><ArrowUp size={16} /></button>
+        <button className="icon-button" title="Send backward" aria-label="Send backward" disabled={index >= doc.layers.length - 1} onClick={() => onReorder(layer.id, index + 2)}><ArrowDown size={16} /></button>
+        <button className="icon-button" title="Duplicate (Ctrl+D)" aria-label="Duplicate layer" onClick={() => onDuplicate(layer.id)}><Copy size={16} /></button>
+        <button className="icon-button" title="Delete layer" aria-label="Delete layer" onClick={() => onRemove(layer.id)}><Trash2 size={16} /></button>
+        <span className="editor-help mi-type">{layerTypes[layer.type]}</span>
+      </div>
+    </Section>
+  </div>;
+}
