@@ -18,3 +18,30 @@ Keep text large enough to read on a phone, leave safe margins around the edges, 
 Here's the video I want:
 ${idea}`;
 }
+
+// Hosted copies of PixelPress the MCP server accepts without extra settings.
+export const hostedOrigins = ['https://pixelpress-hos8.onrender.com'];
+export const serverFile = 'pixelpress-mcp.mjs';
+
+const isLocal = (origin) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+
+// Whether the server needs PIXELPRESS_ORIGINS to accept pages from this origin.
+export const needsOriginSetting = (origin) => !isLocal(origin) && !hostedOrigins.includes(origin);
+
+// A prompt that asks Claude to install and register the MCP server itself.
+export function claudeSetupPrompt(origin) {
+  const url = `${origin}/mcp/${serverFile}`;
+  const env = needsOriginSetting(origin) ? ` with the environment variable PIXELPRESS_ORIGINS=${origin}` : '';
+  const codeEnv = env ? ` -e PIXELPRESS_ORIGINS=${origin}` : '';
+  const desktopEnv = env ? `, "env": { "PIXELPRESS_ORIGINS": "${origin}" }` : '';
+  return `Please set up the PixelPress MCP server so you can make videos for me in PixelPress (${origin}).
+
+1. Check that Node.js 18 or later is installed by running node --version. If it isn't, stop and tell me how to install it.
+2. Create a folder named .pixelpress in my home directory and download ${url} into it as ${serverFile}.
+3. Read the downloaded file before going on. It should be a single Node.js script with no dependencies that runs an MCP server over stdio and listens only on 127.0.0.1. If it is anything else, delete it, stop and tell me.
+4. Register it as an MCP server named "pixelpress" that runs node with the file's absolute path${env}:
+   - In Claude Code: claude mcp add --scope user${codeEnv} pixelpress -- node "<absolute path to ${serverFile}>"
+   - In Claude Desktop: add "pixelpress": { "command": "node", "args": ["<absolute path to ${serverFile}>"]${desktopEnv} } under "mcpServers" in claude_desktop_config.json, keeping any servers already there. The file is in %APPDATA%\\Claude on Windows and ~/Library/Application Support/Claude on macOS.
+   If you can't run commands or edit files here, give me the exact commands and file changes to make myself instead.
+5. Tell me to restart Claude Desktop or start a new Claude Code session. After that, I'll open PixelPress, go to Video Editor → Motion → Claude, and ask you to connect.`;
+}

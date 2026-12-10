@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Bot, Check, Copy, Download, Film, LoaderCircle, Plug, Sparkles, Unplug, X } from 'lucide-react';
-import { claudePrompt, defaultBridgePort } from './claude-prompt.js';
+import { claudePrompt, claudeSetupPrompt, defaultBridgePort, needsOriginSetting, serverFile } from './claude-prompt.js';
 import { createDocument, videoPresets } from './motion.js';
 import { exportFormats } from './motion-render.js';
 import { formatMs } from './motion-ui.js';
@@ -168,7 +168,6 @@ function CopyBlock({ label, text, rows = 4 }) {
   </div>;
 }
 
-const serverPath = 'C:\\path\\to\\PixelPress\\mcp\\pixelpress-mcp.mjs';
 const statusText = {
   off: 'Not connected',
   connecting: 'Connecting…',
@@ -181,10 +180,15 @@ export function ClaudeDialog({ bridge, onClose }) {
   const { settings, state, connect, disconnect } = bridge;
   const [port, setPort] = useState(settings.port || defaultBridgePort);
   const [code, setCode] = useState(settings.code);
-  const [setup, setSetup] = useState('desktop');
+  const [setup, setSetup] = useState('claude');
+  const { origin } = window.location;
+  const local = /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/.test(origin);
+  const serverUrl = `${origin}/mcp/${serverFile}`;
+  const serverPath = `C:\\Users\\YOUR-NAME\\.pixelpress\\${serverFile}`;
+  const env = needsOriginSetting(origin) ? { PIXELPRESS_ORIGINS: origin } : null;
   const active = state.status !== 'off' && state.status !== 'error';
-  const desktopConfig = JSON.stringify({ mcpServers: { pixelpress: { command: 'node', args: [serverPath] } } }, null, 2);
-  const codeCommand = `claude mcp add pixelpress -- node "${serverPath}"`;
+  const desktopConfig = JSON.stringify({ mcpServers: { pixelpress: { command: 'node', args: [serverPath], ...(env ? { env } : {}) } } }, null, 2);
+  const codeCommand = `claude mcp add --scope user${env ? ` -e PIXELPRESS_ORIGINS=${origin}` : ''} pixelpress -- node "${serverPath}"`;
   const valid = /^[A-Za-z2-9]{4}-?[A-Za-z2-9]{4}$/.test(code.trim()) && port > 0 && port < 65536;
   const submit = (event) => {
     event.preventDefault();
@@ -198,14 +202,26 @@ export function ClaudeDialog({ bridge, onClose }) {
 
     <section className="cl-step">
       <h3><span>1</span> Add the PixelPress server to Claude</h3>
-      <div className="editor-mode-switch cl-tabs" role="group" aria-label="Claude app">
+      <div className="editor-mode-switch cl-tabs" role="group" aria-label="How to set up">
+        <button type="button" aria-pressed={setup === 'claude'} onClick={() => setSetup('claude')}>Let Claude set it up</button>
         <button type="button" aria-pressed={setup === 'desktop'} onClick={() => setSetup('desktop')}>Claude Desktop</button>
         <button type="button" aria-pressed={setup === 'code'} onClick={() => setSetup('code')}>Claude Code</button>
       </div>
-      {setup === 'desktop'
-        ? <CopyBlock label="Add to claude_desktop_config.json (Settings → Developer → Edit config), then restart Claude" text={desktopConfig} rows={8} />
-        : <CopyBlock label="Run in a terminal" text={codeCommand} rows={2} />}
-      <p className="nv-help">Replace the path with where the PixelPress <code>mcp</code> folder is on your computer. Needs Node.js 18 or later.</p>
+      {setup === 'claude' && <>
+        <CopyBlock label="Paste into Claude Code, or Claude Desktop with file or terminal access" text={claudeSetupPrompt(origin)} rows={8} />
+        <p className="nv-help">Claude downloads the server from this site, checks it, and adds it to its settings. If it can't change files where you paste this, it gives you the steps instead. Then restart Claude.</p>
+      </>}
+      {setup !== 'claude' && <>
+        <p className="nv-help">
+          <a className="secondary-button cl-download" href={serverUrl} download={serverFile}><Download size={15} /> Download {serverFile}</a>
+          {' '}Save it in a folder named <code>.pixelpress</code> in your user folder. Needs Node.js 18 or later.
+        </p>
+        {setup === 'desktop'
+          ? <CopyBlock label="Add to claude_desktop_config.json (Settings → Developer → Edit config), change YOUR-NAME to your user name, then restart Claude" text={desktopConfig} rows={9} />
+          : <CopyBlock label="Run in a terminal, changing YOUR-NAME to your user name" text={codeCommand} rows={2} />}
+        <p className="nv-help">On a Mac, the path is <code>/Users/YOUR-NAME/.pixelpress/{serverFile}</code>.</p>
+      </>}
+      {!local && <p className="nv-help">When you connect, your browser may ask to let this site reach devices on your local network. Choose <strong>Allow</strong>: that's how this page talks to the server on your computer. Use Chrome, Edge or Firefox.</p>}
     </section>
 
     <section className="cl-step">

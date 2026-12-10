@@ -274,3 +274,5 @@
 .cl-status.connected { color: var(--green-dark); }
 .cl-status.error { color: #b23a26; }
 .cl-status-message { flex-basis: 100%; font-weight: 500; }
+.cl-tabs { flex-wrap: wrap; }
+.cl-download { display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 4px 0 !important; min-height: 32px; padding: 0 10px; font-size: 12.5px; text-decoration: none; }

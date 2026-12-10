@@ -62,28 +62,20 @@ Turn on **Edit landscape and portrait side by side** to use the same timeline fo
 
 ## Making videos with Claude
 
-PixelPress includes an MCP server, `mcp/pixelpress-mcp.mjs`, that lets Claude build videos in the Motion editor. Claude can start a video at any size, upload your images, GIFs, and videos from file paths or URLs, add text and shapes, set keyframes, apply animation presets, add slow-motion sections, check frames, and export the result to your Library. The server needs Node.js 18 or later and has no dependencies.
+PixelPress includes an MCP server that lets Claude build videos in the Motion editor. Claude can start a video at any size, upload your images, GIFs, and videos from file paths or URLs, add text and shapes, set keyframes, apply animation presets, add slow-motion sections, check frames, and export the result to your Library. The server is a single file with no dependencies and needs Node.js 18 or later.
 
-1. Add the server to Claude. In Claude Desktop, open **Settings → Developer → Edit config** and add this to `claude_desktop_config.json`, then restart Claude:
+Every copy of PixelPress serves the server at `/mcp/pixelpress-mcp.mjs`, for example `https://pixelpress-hos8.onrender.com/mcp/pixelpress-mcp.mjs`. The build creates this file from `mcp/pixelpress-mcp.mjs` and `src/claude-prompt.js`.
 
-   ```json
-   {
-     "mcpServers": {
-       "pixelpress": { "command": "node", "args": ["C:\\path\\to\\PixelPress\\mcp\\pixelpress-mcp.mjs"] }
-     }
-   }
-   ```
+1. In PixelPress, go to **Video Editor → Motion** and click **Claude**.
+2. Set up the server in one of these ways:
+   - **Let Claude set it up:** Copy the setup prompt into Claude Code, or into Claude Desktop if it can edit files or run commands. Claude checks for Node.js, downloads the server to a `.pixelpress` folder in your user folder, reads it, and adds it to its settings. If Claude can't make the changes itself, it gives you the steps.
+   - **Claude Desktop:** Download the server, save it as `C:\Users\YOUR-NAME\.pixelpress\pixelpress-mcp.mjs` (on a Mac, `/Users/YOUR-NAME/.pixelpress/pixelpress-mcp.mjs`), and add the configuration from the dialog in **Settings → Developer → Edit config**.
+   - **Claude Code:** Download the server to the same place and run the `claude mcp add` command from the dialog.
+3. Restart Claude Desktop, or start a new Claude Code session.
+4. Ask Claude to connect to PixelPress. It gives you a code. Enter the code in the dialog and click **Connect**. If your browser asks whether the site can reach devices on your local network, choose **Allow**. The code is saved in `~/.pixelpress/mcp-code`, so the tab reconnects by itself after a reload or when Claude restarts.
+5. Copy the video prompt from the dialog into Claude and add a description of the video you want. In Claude Desktop, you can also choose the **make_video** prompt from the PixelPress server.
 
-   In Claude Code, run:
-
-   ```powershell
-   claude mcp add pixelpress -- node "C:\path\to\PixelPress\mcp\pixelpress-mcp.mjs"
-   ```
-
-2. Open PixelPress, go to **Video Editor → Motion**, and click **Claude**. Ask Claude to connect to PixelPress. It gives you a code. Enter the code in the dialog and click **Connect**. The code is saved in `~/.pixelpress/mcp-code`, so the tab reconnects by itself after a reload or when Claude restarts.
-3. Copy the prompt from the dialog into Claude and add a description of the video you want. In Claude Desktop, you can also choose the **make_video** prompt from the PixelPress server.
-
-The page and the server talk only over `127.0.0.1`. The server accepts pages served from `localhost` or `127.0.0.1`, including the Windows launcher. To use a hosted copy of PixelPress, set `PIXELPRESS_ORIGINS` to its address, for example `https://pixelpress.example.com`. Your browser may ask whether the site can access devices on your local network. Set `PIXELPRESS_MCP_PORT` to use a port other than 47821, and enter the same port in the dialog. Only one tab can be connected at a time.
+The page and the server talk only over `127.0.0.1`. The server accepts pages from `localhost`, `127.0.0.1` (including the Windows launcher), and `https://pixelpress-hos8.onrender.com`. For a copy hosted elsewhere, the dialog and setup prompt add `PIXELPRESS_ORIGINS` with that site's address. Use Chrome, Edge, or Firefox with a hosted copy. Set `PIXELPRESS_MCP_PORT` to use a port other than 47821, and enter the same port in the dialog. Only one tab can be connected at a time. To change which hosted address the server allows by default, edit `hostedOrigins` in `src/claude-prompt.js`.
 
 Claude reads media files from your computer only when you ask it to add them, and the server accepts only image and video files up to 150 MB. The files go to the PixelPress tab, not to Claude. Claude does receive the frames it previews and a description of the video's layers and text.
 

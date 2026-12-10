@@ -8,7 +8,7 @@ import { homedir } from 'node:os';
 import { basename, extname, isAbsolute, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { claudePrompt, defaultBridgePort } from '../src/claude-prompt.js';
+import { claudePrompt, defaultBridgePort, hostedOrigins } from '../src/claude-prompt.js';
 
 const VERSION = '1.0.0';
 const PORT = Number(process.env.PIXELPRESS_MCP_PORT) || defaultBridgePort;
@@ -59,7 +59,7 @@ const connected = () => Boolean(page.id) && Date.now() - page.lastSeen < PAGE_GO
 
 function allowedOrigin(origin) {
   if (!origin) return false;
-  if (EXTRA_ORIGINS.includes(origin)) return true;
+  if (EXTRA_ORIGINS.includes(origin) || hostedOrigins.includes(origin)) return true;
   try {
     const { protocol, hostname } = new URL(origin);
     return (protocol === 'http:' || protocol === 'https:') && ['localhost', '127.0.0.1', '[::1]'].includes(hostname);
