@@ -4,6 +4,7 @@ import {
   normalizeZones, outputDuration, presets, propInfo, sortKeys, speedChoices, uid, videoPresets,
 } from './motion.js';
 import { keyModes } from './motion-key.js';
+import { effectProps, integerProps, lighten, lightKinds, particleKinds } from './motion-effects.js';
 import { exportFormats, fontFamilies as fonts } from './motion-render.js';
 
 export const maxCompDuration = 120000;
@@ -68,12 +69,21 @@ export function withComp(doc, patch) {
   return { ...doc, comp, layers, zones: normalizeZones(doc.zones, comp.duration) };
 }
 
-const editable = (layer) => new Set([...Object.keys(layer.props), ...(layer.type === 'text' ? ['text'] : [])]);
+// Effect properties are optional on every layer, so they are always allowed.
+const editable = (layer) => new Set([...Object.keys(layer.props), ...effectProps, ...(layer.type === 'text' ? ['text'] : [])]);
 
 function cleanProp(layer, prop, raw) {
+  if (integerProps.includes(prop)) return Math.round(clampProp(prop, number(raw, prop)));
   if (propInfo[prop]) return clampProp(prop, number(raw, prop));
   switch (prop) {
-    case 'color': case 'fill': case 'keyColor': return color(raw, prop);
+    case 'color': case 'fill': case 'keyColor': case 'glowColor': case 'shadowColor': case 'strokeColor': return color(raw, prop);
+    case 'fillTo': return raw === '' || raw === null || raw === 'none' ? '' : color(raw, prop);
+    case 'lightKind':
+      if (!lightKinds[raw]) fail(`lightKind must be one of ${Object.keys(lightKinds).join(', ')}.`);
+      return raw;
+    case 'particleKind':
+      if (!particleKinds[raw]) fail(`particleKind must be one of ${Object.keys(particleKinds).join(', ')}.`);
+      return raw;
     case 'blend':
       if (!blendModes[raw]) fail(`blend must be one of ${Object.keys(blendModes).join(', ')}.`);
       return raw;
@@ -130,6 +140,68 @@ export function addShapeLayer(doc, args) {
   layer = applyProps(layer, { ...(args.text !== undefined ? { text: args.text } : {}), ...args.props });
   layer = applyTiming(layer, args, doc.comp.duration);
   return { doc: { ...doc, layers: placeAt(doc.layers, layer, args.index) }, layer };
+}
+
+// A light or particle layer. `kind` picks one of the looks in lightKinds or particleKinds.
+export function addEffectLayer(doc, args, type) {
+  const kinds = type === 'light' ? lightKinds : particleKinds;
+  const kind = String(args.kind ?? Object.keys(kinds)[0]);
+  if (!kinds[kind]) fail(`kind must be one of ${Object.keys(kinds).join(', ')}.`);
+  const defaults = kinds[kind].make(doc.comp);
+  const count = doc.layers.filter((item) => item.type === type && item.props[type === 'light' ? 'lightKind' : 'particleKind'] === kind).length + 1;
+  let layer = createLayer(type, doc.comp, { name: String(args.name ?? `${defaults.name}${count > 1 ? ` ${count}` : ''}`).slice(0, 120), props: defaults.props });
+  layer = applyProps(layer, { ...(args.color !== undefined ? { color: args.color } : {}), ...args.props });
+  layer = applyTiming(layer, args, doc.comp.duration);
+  return { doc: { ...doc, layers: placeAt(doc.layers, layer, args.index) }, layer };
+}
+
+// Ready-made looks for set_effects. `accent` is the color the caller asked for, if any.
+export const effectStyles = {
+  // Like a neon sign: a coloured glow around a bright, nearly white core, so letters stay readable.
+  neon: {
+    label: 'Neon glow',
+    apply: (layer, accent) => {
+      const glowColor = accent ?? layer.props.color ?? layer.props.fill ?? '#7df9ff';
+      return { glow: 22, glowIntensity: 75, glowColor, ...(layer.type === 'text' ? { color: lighten(glowColor, 0.75) } : {}) };
+    },
+  },
+  'soft-glow': { label: 'Soft glow', apply: (layer, accent) => ({ glow: 40, glowIntensity: 35, glowColor: accent ?? '#ffffff' }) },
+  'drop-shadow': { label: 'Drop shadow', apply: (layer, accent) => ({ shadowBlur: 18, shadowX: 0, shadowY: 10, shadowOpacity: 55, shadowColor: accent ?? '#000000' }) },
+  outline: { label: 'Outline', apply: (layer, accent) => ({ strokeWidth: 6, strokeColor: accent ?? '#000000' }) },
+};
+
+// Glow, shadow, outline, gradient and color adjustments for one layer.
+export function effectsCommand(doc, args) {
+  const layer = findLayer(doc, args.layer);
+  const colorProp = layer.type === 'text' ? 'color' : 'fill';
+  const props = {};
+  if (args.style !== undefined) {
+    const style = effectStyles[args.style];
+    if (!style) fail(`Unknown style "${args.style}". Use one of ${Object.keys(effectStyles).join(', ')}.`);
+    Object.assign(props, style.apply(layer, args.color === undefined ? undefined : color(args.color, 'color')));
+  }
+  for (const prop of effectProps) if (args[prop] !== undefined) props[prop] = args[prop];
+  if (args.gradientFrom !== undefined || args.gradientTo !== undefined) {
+    if (!['text', 'rect', 'ellipse'].includes(layer.type)) fail('Gradients work on text, rectangle and ellipse layers.');
+    if (args.gradientFrom !== undefined) props[colorProp] = args.gradientFrom;
+    if (args.gradientTo !== undefined) props.fillTo = args.gradientTo;
+    if (props.fillTo === undefined && !layer.props.fillTo) fail('Give gradientTo, the color the gradient ends with.');
+  }
+  let next = layer;
+  if (args.clear) {
+    next = { ...layer, props: { ...layer.props }, tracks: { ...layer.tracks } };
+    for (const prop of effectProps) {
+      delete next.props[prop];
+      delete next.tracks[prop];
+    }
+  }
+  if (!args.clear && !Object.keys(props).length) fail('Give a style, clear: true, or effect values such as glow, glowColor, shadowBlur, strokeWidth, gradientTo or brightness.');
+  next = applyProps(next, props);
+  return {
+    doc: { ...doc, layers: doc.layers.map((item) => item.id === layer.id ? next : item) },
+    layer: next,
+    applied: args.clear && !Object.keys(props).length ? 'cleared' : Object.keys(props),
+  };
 }
 
 // A layer sized for a media asset. `fit` contains or covers the frame; by default images use 60% of it.
@@ -274,8 +346,23 @@ export function editorReference() {
     maxDurationMs: maxCompDuration,
     layerTypes: Object.keys(layerTypes),
     properties: Object.fromEntries(Object.entries(propInfo).map(([prop, info]) => [prop, { label: info.label, ...(info.min !== undefined ? { min: info.min } : {}), ...(info.max !== undefined ? { max: info.max } : {}), ...(info.unit ? { unit: info.unit } : {}) }])),
-    animatable: { text: animatableProps({ type: 'text' }), rect: animatableProps({ type: 'rect' }), other: animatableProps({ type: 'ellipse' }) },
-    defaults: Object.fromEntries(['text', 'rect', 'ellipse', 'image', 'video'].map((type) => [type, createLayer(type, { width: 1280, height: 720, duration: 5000 }).props])),
+    animatable: Object.fromEntries(Object.keys(layerTypes).map((type) => [type, animatableProps({ type })])),
+    defaults: Object.fromEntries(Object.keys(layerTypes).map((type) => [type, createLayer(type, { width: 1280, height: 720, duration: 5000 }).props])),
+    effects: {
+      note: 'Effect properties are optional on every layer. Set them with set_effects (or update_layer props). They are not listed in get_video until set.',
+      glow: 'glow (px radius, 0 = off), glowColor, glowIntensity (0-100). Glows the layer\'s shape and works on text, shapes, SVGs and images.',
+      shadow: 'shadowBlur (px), shadowX, shadowY, shadowColor, shadowOpacity (0-100).',
+      outline: 'strokeWidth (px, 0 = off) and strokeColor, on text, rectangles and ellipses.',
+      gradient: 'gradientFrom and gradientTo set a two-color fill (shapes and text); gradientAngle: 0 = left to right, 90 = top to bottom. gradientTo: "none" removes it.',
+      adjust: 'brightness, contrast, saturation (100 = unchanged, 0-300) and hue (-180 to 180) on images, SVGs and videos.',
+      styles: Object.fromEntries(Object.entries(effectStyles).map(([id, style]) => [id, style.label])),
+      animatable: 'glow, strokeWidth, brightness, contrast, saturation and hue can be animated with the animate tool.',
+    },
+    lightKinds: Object.fromEntries(Object.entries(lightKinds).map(([id, kind]) => [id, kind.label])),
+    lightProps: 'lightKind, color, intensity (0-100), softness (0-100), rayCount (rays), seed (rays), plus width/height for its size. Lights add (blend "lighter"), except spotlight and vignette, which darken everything outside the lit area in their color. Rotate a rays light with animate or the spin preset.',
+    particleKinds: Object.fromEntries(Object.entries(particleKinds).map(([id, kind]) => [id, kind.label])),
+    particleProps: 'particleKind, color (not used by confetti), count (1-500), particleSize (px), speed (% , 100 = normal), seed (changes the random layout), plus width/height for the area they fill. Particles are repeatable: the same frame always looks the same.',
+    svg: 'add_svg takes SVG markup. It needs a viewBox (or numeric width and height). Scripts, foreignObject and links to other files are removed. It becomes an image layer, so key, glow, shadow and adjustments work on it.',
     presets: Object.fromEntries(Object.entries(presets).map(([id, preset]) => [id, preset.label])),
     easings: Object.fromEntries(Object.entries(easings).map(([id, item]) => [id, item.label])),
     loopModes,

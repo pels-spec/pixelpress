@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { claudePrompt, defaultBridgePort, hostedOrigins } from '../src/claude-prompt.js';
 
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const PORT = Number(process.env.PIXELPRESS_MCP_PORT) || defaultBridgePort;
 const EXTRA_ORIGINS = (process.env.PIXELPRESS_ORIGINS ?? '').split(',').map((origin) => origin.trim().replace(/\/$/, '')).filter(Boolean);
 const MAX_MEDIA_BYTES = 150 * 1024 * 1024;
@@ -264,6 +264,8 @@ const propsSchema = {
   additionalProperties: true,
   description: 'Layer properties. Common: x, y (centre, in composition pixels), width, height, scale (%), rotation (degrees), opacity (0-100), blur (px), blend. '
     + 'Text: text, fontSize, fontWeight, fontFamily, color. Rectangle: fill, radius. Ellipse: fill. '
+    + 'Any layer: glow, glowColor, glowIntensity, shadowBlur, shadowX, shadowY, shadowColor, shadowOpacity, strokeWidth, strokeColor, fillTo, gradientAngle, brightness, contrast, saturation, hue (see set_effects). '
+    + 'Light: lightKind, color, intensity, softness, rayCount, seed. Particles: particleKind, color, count, particleSize, speed, seed. '
     + 'Image/video: key (none|color|dark|light), keyColor, keyTolerance, keySoftness, keySpill. Video: trim (ms into source), rate (playback speed), loopMedia (boolean). '
     + 'Setting an animated property here removes its keyframes and makes it constant.',
 };
@@ -351,6 +353,93 @@ const tools = [
         props: propsSchema,
         ...timing,
         index: num('Stacking position, 0 = front.'),
+      },
+    },
+  },
+  {
+    name: 'add_svg',
+    description: 'Draw a vector graphic: give SVG markup you write (logos, icons, shapes, illustrations, badges, patterns, gradients, paths) and it becomes an image layer. '
+      + 'The <svg> needs a viewBox (e.g. viewBox="0 0 400 300") or numeric width and height. Use inline fills, strokes, gradients (linearGradient/radialGradient) and filters; '
+      + 'scripts, foreignObject and links to other files are removed. It is rendered large so it stays sharp when scaled. To change an SVG later, remove the layer and add a new one. '
+      + 'Glow, shadow, adjustments and animation all work on it afterwards.',
+    inputSchema: {
+      type: 'object',
+      required: ['svg'],
+      properties: {
+        svg: str('Complete SVG markup starting with <svg>.'),
+        name: str('Layer name.'),
+        fit: { type: 'string', enum: ['contain', 'cover', 'none'], description: 'Default: 60% of the frame. contain fits inside the frame, cover fills it.' },
+        props: propsSchema,
+        ...timing,
+        index: num('Stacking position, 0 = front.'),
+      },
+    },
+  },
+  {
+    name: 'add_light',
+    description: 'Add a light effect layer. kind: glow (soft light blob), rays (light beams from a point, rotate it with the spin preset), flare (lens flare with streak and ghosts), '
+      + 'spotlight (darkens everything outside a lit area; move it with animate x/y), vignette (darkened frame edges). Glow, rays and flare add light to what is behind them, so put them in front of the layers they should light. '
+      + 'Size with props width/height, place with x/y, tune with intensity, softness, color (and rayCount, seed for rays). Animate opacity or intensity to pulse or fade, x/y to sweep.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['glow', 'rays', 'flare', 'spotlight', 'vignette'], description: 'Default glow.' },
+        color: str('#rrggbb. Light color, or the shade color of a spotlight/vignette (default black).'),
+        name: str('Layer name.'),
+        props: propsSchema,
+        ...timing,
+        index: num('Stacking position, 0 = front.'),
+      },
+    },
+  },
+  {
+    name: 'add_particles',
+    description: 'Add a particle layer that fills an area: sparkles (twinkling stars), snow (falling), bokeh (soft drifting discs), embers (rising sparks), confetti (falling colored pieces). '
+      + 'Always repeatable: a frame looks the same every time. Tune with props count (1-500), particleSize, speed (100 = normal), color (not confetti), seed (different layout), width/height (area).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['sparkles', 'snow', 'bokeh', 'embers', 'confetti'], description: 'Default sparkles.' },
+        color: str('#rrggbb particle color.'),
+        name: str('Layer name.'),
+        props: propsSchema,
+        ...timing,
+        index: num('Stacking position, 0 = front.'),
+      },
+    },
+  },
+  {
+    name: 'set_effects',
+    description: 'Add or change glow, shadow, outline, gradient and color adjustments on any layer (text, shapes, SVG, images, video). Give a style for a quick look, and/or specific values. '
+      + 'style: neon (bright glow in the layer\'s color), soft-glow (wide white halo), drop-shadow, outline. color sets the style\'s accent color. '
+      + 'glow = glow radius in px with glowColor and glowIntensity 0-100; shadowBlur, shadowX, shadowY, shadowColor, shadowOpacity 0-100; strokeWidth (px) and strokeColor for text and shapes; '
+      + 'gradientFrom + gradientTo (colors) with gradientAngle (0 = left to right, 90 = top to bottom) for text and shapes (gradientTo "none" removes it); brightness, contrast, saturation (100 = unchanged) and hue (-180 to 180). '
+      + 'clear: true removes all effects first. Glow, strokeWidth and the adjustments can be animated with animate.',
+    inputSchema: {
+      type: 'object',
+      required: ['layer'],
+      properties: {
+        layer: layerRef,
+        style: { type: 'string', enum: ['neon', 'soft-glow', 'drop-shadow', 'outline'] },
+        color: str('Accent color for the style, #rrggbb.'),
+        clear: { type: 'boolean', description: 'Remove every effect from the layer before applying these.' },
+        glow: num('Glow radius in px (0-200). 0 turns it off.'),
+        glowColor: str('#rrggbb'),
+        glowIntensity: num('0-100, how strong the glow is.'),
+        shadowBlur: num('Shadow blur in px (0-200).'),
+        shadowX: num('Shadow offset right, px.'),
+        shadowY: num('Shadow offset down, px.'),
+        shadowColor: str('#rrggbb'),
+        shadowOpacity: num('0-100.'),
+        strokeWidth: num('Outline width in px (0-100), for text and shapes.'),
+        strokeColor: str('#rrggbb'),
+        gradientFrom: str('Gradient start color #rrggbb (the layer\'s own color).'),
+        gradientTo: str('Gradient end color #rrggbb, or "none".'),
+        gradientAngle: num('Degrees; 0 = left to right, 90 = top to bottom.'),
+        brightness: num('100 = unchanged (0-300).'),
+        contrast: num('100 = unchanged (0-300).'),
+        saturation: num('100 = unchanged, 0 = grey (0-300).'),
+        hue: num('Hue rotation in degrees (-180 to 180).'),
       },
     },
   },

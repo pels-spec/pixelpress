@@ -276,3 +276,11 @@
 .cl-status-message { flex-basis: 100%; font-weight: 500; }
 .cl-tabs { flex-wrap: wrap; }
 .cl-download { display: inline-flex; align-items: center; gap: 6px; margin: 0 4px 4px 0 !important; min-height: 32px; padding: 0 10px; font-size: 12.5px; text-decoration: none; }
+
+/* Light and particle layers, and the Effects section of the inspector */
+.mt-type.light { color: #ffe27a; }
+.mt-type.particles { color: #f7a8e4; }
+.mt-bar.light { background: #ffe27a; color: #3a2e05; }
+.mt-bar.particles { background: #f2a6dc; color: #3a0f30; }
+.mi-sub { margin: 12px 0 2px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--muted); }
+.mi-sub:first-of-type { margin-top: 0; }

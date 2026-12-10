@@ -62,7 +62,7 @@ Turn on **Edit landscape and portrait side by side** to use the same timeline fo
 
 ## Making videos with Claude
 
-PixelPress includes an MCP server that lets Claude build videos in the Motion editor. Claude can start a video at any size, upload your images, GIFs, and videos from file paths or URLs, add text and shapes, set keyframes, apply animation presets, add slow-motion sections, check frames, and export the result to your Library. The server is a single file with no dependencies and needs Node.js 18 or later.
+PixelPress includes an MCP server that lets Claude build videos in the Motion editor. Claude can start a video at any size, upload your images, GIFs, and videos from file paths or URLs, add text and shapes, draw SVG graphics, add glow, shadow, outline and gradient effects, add lights (soft glows, rays, lens flares, spotlights, vignettes) and particles (sparkles, snow, bokeh, embers, confetti), set keyframes, apply animation presets, add slow-motion sections, check frames, and export the result to your Library. The server is a single file with no dependencies and needs Node.js 18 or later.
 
 Every copy of PixelPress serves the server at `/mcp/pixelpress-mcp.mjs`, for example `https://pixelpress-hos8.onrender.com/mcp/pixelpress-mcp.mjs`. The build creates this file from `mcp/pixelpress-mcp.mjs` and `src/claude-prompt.js`.
 
@@ -79,7 +79,7 @@ The page and the server talk only over `127.0.0.1`. The server accepts pages fro
 
 Claude reads media files from your computer only when you ask it to add them, and the server accepts only image and video files up to 150 MB. The files go to the PixelPress tab, not to Claude. Claude does receive the frames it previews and a description of the video's layers and text.
 
-The tools are `connection_status`, `editor_reference`, `new_video`, `get_video`, `set_composition`, `add_layer`, `add_media`, `update_layer`, `animate`, `apply_preset`, `remove_layer`, `set_speed_zones`, `preview_frame`, `undo`, and `export_video`. `new_video` does not discard a video that has layers unless Claude passes `replace`, so Claude asks before replacing your work. `export_video` saves to the Library and downloads a file only when you ask for a format.
+The tools are `connection_status`, `editor_reference`, `new_video`, `get_video`, `set_composition`, `add_layer`, `add_media`, `add_svg`, `add_light`, `add_particles`, `set_effects`, `update_layer`, `animate`, `apply_preset`, `remove_layer`, `set_speed_zones`, `preview_frame`, `undo`, and `export_video`. `new_video` does not discard a video that has layers unless Claude passes `replace`, so Claude asks before replacing your work. `export_video` saves to the Library and downloads a file only when you ask for a format.
 
 ## Local Library
 

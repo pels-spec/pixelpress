@@ -1,16 +1,17 @@
 import React, { useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Circle, Copy, Diamond, Film, FolderOpen, Gauge, ImagePlus, Maximize, Minimize, Pipette, Sparkles, Square, Trash2, Type, X,
+  ArrowDown, ArrowUp, Circle, Copy, Diamond, Film, FolderOpen, Gauge, ImagePlus, Maximize, Minimize, Pipette, Sparkle, Sparkles, Square, Sun, Trash2, Type, X,
 } from 'lucide-react';
 import {
   animatableProps, blendModes, compositionSizes, easings, isMedia, keyAt, layerTypes, layerValues, loopModes, mediaLength,
-  outputDuration, presets, propInfo, speedChoices, sortKeys,
+  outputDuration, presets, propInfo, speedChoices, sortKeys, transformProps,
 } from './motion.js';
+import { effectDefaults, lightKinds, particleKinds } from './motion-effects.js';
 import { keyModes } from './motion-key.js';
 import { fontFamilies } from './motion-render.js';
 import { dragPointer, formatMs, gesture, round } from './motion-ui.js';
 
-export const typeIcons = { image: ImagePlus, video: Film, text: Type, rect: Square, ellipse: Circle };
+export const typeIcons = { image: ImagePlus, video: Film, text: Type, rect: Square, ellipse: Circle, light: Sun, particles: Sparkle };
 
 export function NumField({ label, value, onChange, step = 1, min, max, unit, keyState, onKey, title }) {
   const [draft, setDraft] = useState(null);
@@ -214,6 +215,92 @@ function MediaPanel({ doc, layer, asset, values, setProps, updateLayer, onReplac
   </Section>;
 }
 
+// A number field for a property that is not animated, read from the layer's values or the effect defaults.
+function PlainField({ layer, values, setProps, prop, label, fallback = 0 }) {
+  const info = propInfo[prop];
+  return <NumField label={label ?? info.label} unit={info.unit} step={info.step} min={info.min} max={info.max}
+    value={values[prop] ?? effectDefaults[prop] ?? fallback} onChange={(value, key) => setProps(layer.id, { [prop]: value }, key)} />;
+}
+
+// Settings of a light layer.
+function LightPanel({ layer, values, setProps, field }) {
+  const kind = values.lightKind ?? 'glow';
+  const dims = kind === 'spotlight' || kind === 'vignette';
+  const plain = (prop, label) => <PlainField layer={layer} values={values} setProps={setProps} prop={prop} label={label} />;
+  return <Section title="Light">
+    <label className="editor-label">Kind
+      <select value={kind} onChange={(event) => setProps(layer.id, { lightKind: event.target.value })}>
+        {Object.entries(lightKinds).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    <ColorField label={dims ? 'Shade color' : 'Color'} value={values.color ?? '#ffd36e'} onChange={(color) => setProps(layer.id, { color }, `color-${layer.id}`)} />
+    <div className="mi-grid">
+      {field('intensity', dims ? 'Darkness' : 'Intensity')}
+      {plain('softness')}
+      {kind === 'rays' && plain('rayCount')}
+      {kind === 'rays' && plain('seed')}
+    </div>
+    <p className="editor-help">{dims ? 'Darkens everything outside the lit area. Use W and H below to size it.' : 'Adds light to what is behind it. Screen or Add blend gives the brightest result.'}</p>
+  </Section>;
+}
+
+// Settings of a particle layer.
+function ParticlePanel({ layer, values, setProps }) {
+  const kind = values.particleKind ?? 'sparkles';
+  const plain = (prop, label) => <PlainField layer={layer} values={values} setProps={setProps} prop={prop} label={label} />;
+  return <Section title="Particles">
+    <label className="editor-label">Kind
+      <select value={kind} onChange={(event) => setProps(layer.id, { particleKind: event.target.value })}>
+        {Object.entries(particleKinds).map(([value, { label }]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    {kind !== 'confetti' && <ColorField label="Color" value={values.color ?? '#ffffff'} onChange={(color) => setProps(layer.id, { color }, `color-${layer.id}`)} />}
+    <div className="mi-grid">
+      {plain('count')}
+      {plain('particleSize')}
+      {plain('speed')}
+      {plain('seed')}
+    </div>
+    <p className="editor-help">Particles fill the layer's W × H area. Change Seed for a different random layout.</p>
+  </Section>;
+}
+
+// Glow, shadow, outline, gradient and color adjustments.
+function EffectsPanel({ layer, values, setProps, field }) {
+  const filled = layer.type === 'text' || layer.type === 'rect' || layer.type === 'ellipse';
+  const get = (prop) => values[prop] ?? effectDefaults[prop];
+  const plain = (prop, label) => <PlainField layer={layer} values={values} setProps={setProps} prop={prop} label={label} />;
+  const color = (prop, label) => <ColorField label={label} value={get(prop)} onChange={(value) => setProps(layer.id, { [prop]: value }, `${prop}-${layer.id}`)} />;
+  const baseProp = layer.type === 'text' ? 'color' : 'fill';
+  return <Section title="Effects">
+    <div className="mi-sub">Glow</div>
+    <div className="mi-grid">{field('glow', 'Radius')}{plain('glowIntensity')}</div>
+    {get('glow') > 0 && color('glowColor', 'Glow color')}
+    <div className="mi-sub">Shadow</div>
+    <div className="mi-grid">{plain('shadowBlur')}{plain('shadowOpacity')}{plain('shadowX')}{plain('shadowY')}</div>
+    {(get('shadowBlur') > 0 || get('shadowX') !== 0 || get('shadowY') !== 0) && color('shadowColor', 'Shadow color')}
+    {filled && <>
+      <div className="mi-sub">Outline</div>
+      <div className="mi-grid">{field('strokeWidth', 'Width')}</div>
+      {get('strokeWidth') > 0 && color('strokeColor', 'Outline color')}
+      <div className="mi-sub">Gradient</div>
+      {get('fillTo')
+        ? <>
+          {color('fillTo', 'To color')}
+          <div className="mi-grid">{plain('gradientAngle')}</div>
+          <button className="secondary-button full" onClick={() => setProps(layer.id, { fillTo: '' })}>Remove gradient</button>
+        </>
+        : <button className="secondary-button full" onClick={() => setProps(layer.id, { fillTo: values[baseProp] === '#ffffff' ? '#7df9ff' : '#ffffff' })}>
+          Add a gradient from the {layer.type === 'text' ? 'text' : 'fill'} color
+        </button>}
+    </>}
+    {isMedia(layer) && <>
+      <div className="mi-sub">Adjust</div>
+      <div className="mi-grid">{field('brightness')}{field('contrast')}{field('saturation')}{field('hue')}</div>
+    </>}
+  </Section>;
+}
+
 function ColorKeyPanel({ layer, values, setProps, picking, setPicking }) {
   const mode = values.key ?? 'none';
   const change = (patch, key) => setProps(layer.id, patch, key);
@@ -296,13 +383,18 @@ export default function MotionInspector({
       {isMedia(layer) && <MediaPanel doc={doc} layer={layer} asset={assets[layer.assetId]} values={values} setProps={setProps} updateLayer={updateLayer} onReplace={onReplaceImage} />}
       {isMedia(layer) && <ColorKeyPanel layer={layer} values={values} setProps={setProps} picking={picking} setPicking={setPicking} />}
 
+      {layer.type === 'light' && <LightPanel layer={layer} values={values} setProps={setProps} field={field} />}
+      {layer.type === 'particles' && <ParticlePanel layer={layer} values={values} setProps={setProps} />}
+
       <Section title="Transform">
         <div className="mi-grid">
-          {props.filter((prop) => prop !== 'fontSize' && prop !== 'radius').map((prop) => field(prop, { x: 'X', y: 'Y', width: 'W', height: 'H' }[prop]))}
+          {props.filter((prop) => transformProps.includes(prop)).map((prop) => field(prop, { x: 'X', y: 'Y', width: 'W', height: 'H' }[prop]))}
           {props.includes('fontSize') && field('fontSize', 'Size')}
           {props.includes('radius') && field('radius', 'Radius')}
         </div>
       </Section>
+
+      {layer.type !== 'light' && layer.type !== 'particles' && <EffectsPanel layer={layer} values={values} setProps={setProps} field={field} />}
 
       <Section title="Blend">
         <label className="editor-label">Mode

@@ -1,6 +1,7 @@
 import { compTimeAt, framesFor, isActive, layerValues, mediaTime } from './motion.js';
 import { keyPixels, rgbToHex } from './motion-key.js';
 import { createVideo, seekVideo, whenReady } from './motion-media.js';
+import { drawLight, drawParticles, effectFilter, fillFor } from './motion-effects.js';
 
 export const fontFamilies = {
   'system-ui': 'Sans serif',
@@ -80,17 +81,28 @@ function drawLayer(context, layer, values, asset, t, scale, videos) {
     context.drawImage(image, -values.width / 2, -values.height / 2, values.width, values.height);
     return;
   }
+  if (layer.type === 'light') return drawLight(context, values);
+  if (layer.type === 'particles') return drawParticles(context, values.particleKind, values, Math.max(0, t - layer.start) / 1000);
   if (layer.type === 'text') {
     context.font = fontFor(values);
-    context.fillStyle = values.color;
     context.textAlign = 'center';
     context.textBaseline = 'middle';
     const lines = linesOf(values.text);
     const lineHeight = values.fontSize * 1.2;
-    lines.forEach((line, index) => context.fillText(line, 0, (index - (lines.length - 1) / 2) * lineHeight));
+    const { width, height } = layerSize(layer, values);
+    const at = (index) => (index - (lines.length - 1) / 2) * lineHeight;
+    if (values.strokeWidth > 0) {
+      // Stroked at double width underneath the fill, so the outline sits outside the letters.
+      context.lineJoin = 'round';
+      context.lineWidth = values.strokeWidth * 2;
+      context.strokeStyle = values.strokeColor ?? '#000000';
+      lines.forEach((line, index) => context.strokeText(line, 0, at(index)));
+    }
+    context.fillStyle = fillFor(context, values, values.color, width, height);
+    lines.forEach((line, index) => context.fillText(line, 0, at(index)));
     return;
   }
-  context.fillStyle = values.fill;
+  context.fillStyle = fillFor(context, values, values.fill, values.width, values.height);
   context.beginPath();
   if (layer.type === 'ellipse') {
     context.ellipse(0, 0, Math.max(0, values.width / 2), Math.max(0, values.height / 2), 0, 0, Math.PI * 2);
@@ -100,6 +112,12 @@ function drawLayer(context, layer, values, asset, t, scale, videos) {
     else context.rect(-values.width / 2, -values.height / 2, values.width, values.height);
   }
   context.fill();
+  if (values.strokeWidth > 0) {
+    context.lineJoin = 'round';
+    context.lineWidth = values.strokeWidth;
+    context.strokeStyle = values.strokeColor ?? '#000000';
+    context.stroke();
+  }
 }
 
 // Draws the composition at composition time t. `scale` maps composition pixels to canvas pixels.
@@ -125,7 +143,8 @@ export function drawFrame(context, doc, assets, t, scale = 1, videos, opaque = f
     context.scale(values.scale / 100, values.scale / 100);
     context.globalAlpha = Math.min(1, values.opacity / 100);
     if (values.blend && values.blend !== 'source-over') context.globalCompositeOperation = values.blend;
-    if (values.blur > 0) context.filter = `blur(${values.blur * scale * values.scale / 100}px)`;
+    const filter = effectFilter(values, scale * values.scale / 100);
+    if (filter !== 'none') context.filter = filter;
     drawLayer(context, layer, values, assets[layer.assetId], t, scale, videos);
     context.restore();
   }

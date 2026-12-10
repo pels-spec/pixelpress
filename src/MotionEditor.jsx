@@ -1,18 +1,20 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Bot, Circle, Clapperboard, FilePlus2, FolderOpen, ImagePlus, LoaderCircle, Redo2, Save, Sparkles, Square, Type, Undo2, X, Zap,
+  Bot, Circle, Clapperboard, FilePlus2, FolderOpen, ImagePlus, LoaderCircle, Redo2, Save, Sparkle, Sparkles, Square, Sun, Type, Undo2, X, Zap,
 } from 'lucide-react';
 import {
-  animatableProps, clampProp, compTimeAt, createDocument, createLayer, exampleDocument, isActive, keyAt, layerValues,
+  animatableProps, clampProp, compTimeAt, createDocument, createLayer, exampleDocument, isActive, keyAt, layerTypes, layerValues,
   mediaTime, normalizeZones, outputDuration, outputTimeAt, presets, propInfo, trackValue, uid, upsertKey, zoneSpeedAt,
 } from './motion.js';
 import { drawFrame, exportFormats, hitTest, layerSize, libraryFormat, sampleLayerColor } from './motion-render.js';
 import { ClaudeDialog, ExportDialog, NewVideoDialog } from './MotionDialogs.jsx';
 import { useClaudeBridge } from './claude-bridge.js';
 import {
-  addMediaLayer, addShapeLayer, animateCommand, compSettings, describeDocument, editorReference, layerForAsset, maxCompDuration,
-  newVideoCommand, presetCommand, removeLayerCommand, updateLayerCommand, withComp, zonesCommand,
+  addEffectLayer, addMediaLayer, addShapeLayer, animateCommand, compSettings, describeDocument, editorReference, effectsCommand, layerForAsset,
+  maxCompDuration, newVideoCommand, presetCommand, removeLayerCommand, updateLayerCommand, withComp, zonesCommand,
 } from './motion-commands.js';
+import { lightKinds, particleKinds } from './motion-effects.js';
+import { prepareSvg } from './motion-svg.js';
 import { saveCreation } from './library.js';
 import { createVideo, loadMedia, mediaAccept, mediaKind, seekVideo, whenReady } from './motion-media.js';
 import { dragPointer, formatMs, gesture, round, useHistory } from './motion-ui.js';
@@ -359,9 +361,14 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
     clearResult();
   };
 
-  const addShape = (type) => addLayer(createLayer(type, comp, {
-    name: `${type === 'text' ? 'Text' : type === 'rect' ? 'Rectangle' : 'Ellipse'} ${layers.filter((layer) => layer.type === type).length + 1}`,
-  }));
+  // Text, shapes, lights and particles. Lights and particles start as a soft glow and sparkles.
+  const addShape = (type) => {
+    const kind = type === 'light' ? lightKinds.glow : type === 'particles' ? particleKinds.sparkles : null;
+    addLayer(createLayer(type, comp, {
+      name: `${layerTypes[type]} ${layers.filter((layer) => layer.type === type).length + 1}`,
+      ...(kind ? { props: kind.make(comp).props } : {}),
+    }));
+  };
 
   const addMedia = async (fileList) => {
     const files = Array.from(fileList ?? []).filter((file) => mediaKind(file));
@@ -764,6 +771,39 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
         tell(`added ${layer.name}.`);
         return layerInfo(next, layer.id);
       }
+      case 'add_light':
+      case 'add_particles': {
+        const { doc: next, layer } = addEffectLayer(current, args, tool === 'add_light' ? 'light' : 'particles');
+        commit(next);
+        select(layer.id);
+        tell(`added ${layer.name}.`);
+        return layerInfo(next, layer.id);
+      }
+      case 'set_effects': {
+        const { doc: next, layer, applied } = effectsCommand(current, args);
+        commit(next);
+        select(layer.id);
+        tell(`changed the effects of ${layer.name}.`);
+        return { applied, layer: layerInfo(next, layer.id) };
+      }
+      case 'add_svg': {
+        const { svg, ...rest } = args;
+        const prepared = prepareSvg(svg);
+        const name = String(rest.name ?? 'SVG').replace(/[\\/:*?"<>|]+/g, '').slice(0, 80) || 'SVG';
+        let asset;
+        try {
+          asset = await loadMedia(new File([prepared.markup], `${name}.svg`, { type: 'image/svg+xml' }), `${name}.svg`);
+        } catch (svgError) {
+          throw new Error(`The browser could not draw this SVG. Check that the markup is valid XML (closed tags, quoted attributes). ${svgError?.message ?? ''}`.trim());
+        }
+        assetsRef.current = { ...assetsRef.current, [asset.id]: asset };
+        setAssets((existing) => ({ ...existing, [asset.id]: asset }));
+        const { doc: next, layer } = addMediaLayer(docRef.current, asset, { ...rest, name: rest.name ?? name });
+        commit(next);
+        select(layer.id);
+        tell(`added the SVG ${layer.name}.`);
+        return layerInfo(next, layer.id);
+      }
       case 'add_media': {
         const { file, ...rest } = args;
         if (!file?.data) throw new Error('No media was sent.');
@@ -868,6 +908,9 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
         <button className="motion-tool" onClick={() => addShape('text')} title="Add text"><Type size={17} /><span>Text</span></button>
         <button className="motion-tool" onClick={() => addShape('rect')} title="Add rectangle"><Square size={17} /><span>Rectangle</span></button>
         <button className="motion-tool" onClick={() => addShape('ellipse')} title="Add ellipse"><Circle size={17} /><span>Ellipse</span></button>
+        <span className="motion-tool-divider" aria-hidden="true" />
+        <button className="motion-tool" onClick={() => addShape('light')} title="Add a light: glow, rays, lens flare, spotlight or vignette"><Sun size={17} /><span>Light</span></button>
+        <button className="motion-tool" onClick={() => addShape('particles')} title="Add particles: sparkles, snow, bokeh, embers or confetti"><Sparkle size={17} /><span>Particles</span></button>
       </div>
       <div className="motion-tool-group">
         <button className={`motion-tool motion-claude ${bridge.state.status}`} onClick={() => setShowClaude(true)}

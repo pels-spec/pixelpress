@@ -3,6 +3,7 @@
 // All times are milliseconds of composition time unless named otherwise.
 
 import { keyDefaults } from './motion-key.js';
+import { effectNumbers, lightKinds, particleKinds } from './motion-effects.js';
 
 export const uid = () => crypto.randomUUID();
 
@@ -17,12 +18,19 @@ export const propInfo = {
   blur: { label: 'Blur', step: 0.5, min: 0, unit: 'px' },
   fontSize: { label: 'Font size', step: 1, min: 1, unit: 'px' },
   radius: { label: 'Corner radius', step: 1, min: 0, unit: 'px' },
+  ...effectNumbers,
 };
 
+// Properties of the Transform section, in the order they are shown.
+export const transformProps = ['x', 'y', 'width', 'height', 'scale', 'rotation', 'opacity', 'blur'];
+
 export function animatableProps(layer) {
-  if (layer.type === 'text') return ['x', 'y', 'scale', 'rotation', 'opacity', 'blur', 'fontSize'];
-  if (layer.type === 'rect') return ['x', 'y', 'width', 'height', 'scale', 'rotation', 'opacity', 'blur', 'radius'];
-  return ['x', 'y', 'width', 'height', 'scale', 'rotation', 'opacity', 'blur'];
+  if (layer.type === 'text') return ['x', 'y', 'scale', 'rotation', 'opacity', 'blur', 'fontSize', 'glow', 'strokeWidth'];
+  if (layer.type === 'rect') return [...transformProps, 'radius', 'glow', 'strokeWidth'];
+  if (layer.type === 'ellipse') return [...transformProps, 'glow', 'strokeWidth'];
+  if (layer.type === 'light') return [...transformProps, 'intensity'];
+  if (layer.type === 'particles') return transformProps;
+  return [...transformProps, 'glow', 'brightness', 'contrast', 'saturation', 'hue'];
 }
 
 export function clampProp(prop, value) {
@@ -184,7 +192,7 @@ export function keyAt(track, t, tolerance = 1) {
 
 // ---------------------------------------------------------------- Layers
 
-export const layerTypes = { image: 'Image', video: 'Video', text: 'Text', rect: 'Rectangle', ellipse: 'Ellipse' };
+export const layerTypes = { image: 'Image', video: 'Video', text: 'Text', rect: 'Rectangle', ellipse: 'Ellipse', light: 'Light', particles: 'Particles' };
 export const isMedia = (layer) => layer.type === 'image' || layer.type === 'video';
 
 export const blendModes = {
@@ -213,6 +221,8 @@ export function createLayer(type, comp, extra = {}) {
     ellipse: { fill: '#f26a3d' },
     image: { ...keyDefaults },
     video: { ...keyDefaults, trim: 0, rate: 1, loopMedia: false },
+    light: lightKinds.glow.make(comp).props,
+    particles: particleKinds.sparkles.make(comp).props,
   };
   const { props, ...rest } = extra;
   return {
