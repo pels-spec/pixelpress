@@ -4,6 +4,7 @@ import { downloadBlob, isVideo, mediaType, prepareInPairs } from './files.js';
 import { CropFields, EditorVersions, OverlayFields, VersionExportOptions, versionClip } from './EditorVersions.jsx';
 import { versionLayouts } from './editor-framing.js';
 import MotionEditor from './MotionEditor.jsx';
+import { saveCreation } from './library.js';
 
 const cropDefaults = { x: '', y: '', width: '', height: '' };
 const videoAccept = 'video/mp4,video/webm,.mp4,.webm';
@@ -214,6 +215,8 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
             (format, blob, size) => {
               const name = compare ? `pixelpress-${job.layout}-${size.join('x')}.${format}` : 'pixelpress-edit.mp4';
               setResults((current) => [...current, { name, blob, format, size }]);
+              saveCreation(blob, { name, width: size[0], height: size[1], source: 'clips' })
+                .catch(() => setError('A render could not be saved to the Library. Download it before leaving.'));
             });
         } catch (error) {
           const message = error?.message || (typeof error === 'string' ? error : 'The video could not be exported.');
@@ -345,6 +348,7 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
         {status && <p className="sr-only" role="status">{status}</p>}
         {result && <div className="editor-result">
           <h3>{compare ? `${results.length} ${results.length === 1 ? 'export' : 'exports'} ready` : 'Export ready'}</h3>
+          <p className="editor-help">Saved to your <a href="#library">Library</a>.</p>
           {compare && <label className="editor-label">Export preview
             <select value={previewIndex} onChange={(event) => setPreviewIndex(Number(event.target.value))}>
               {results.map((output, index) => <option key={output.name} value={index}>{output.name}</option>)}

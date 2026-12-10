@@ -37,6 +37,11 @@ async function withStores(names, mode, run) {
 export function saveConversion(entry, original, output) {
   return withStores(['files', 'conversions'], 'readwrite', (transaction) => {
     const files = transaction.objectStore('files');
+    if (!entry.originalId) {
+      files.put(output, entry.id);
+      transaction.objectStore('conversions').put(entry);
+      return;
+    }
     const originalKey = files.getKey(entry.originalId);
     originalKey.onsuccess = () => {
       if (originalKey.result === undefined) files.put(original, entry.originalId);
@@ -69,9 +74,20 @@ export function deleteConversion({ id, originalId }) {
     const conversions = transaction.objectStore('conversions');
     conversions.delete(id);
     files.delete(id);
+    if (!originalId) return;
     const remaining = conversions.index('originalId').count(originalId);
     remaining.onsuccess = () => {
       if (remaining.result === 0) files.delete(originalId);
     };
   });
+}
+
+// Saves a video made in the editor. It has no original file, only the output.
+export async function saveCreation(blob, { name, width, height, source = 'motion' }) {
+  const entry = {
+    id: crypto.randomUUID(), originalId: null, source, createdAt: Date.now(),
+    output: { name, type: blob.type, size: blob.size, width, height },
+  };
+  await saveConversion(entry, null, blob);
+  return entry;
 }

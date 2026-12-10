@@ -1,20 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Circle, Clapperboard, Download, Film, FolderOpen, ImagePlus, LoaderCircle, Redo2, Save, Sparkles, Square, Type, Undo2, X, Zap,
+  Bot, Circle, Clapperboard, FilePlus2, FolderOpen, ImagePlus, LoaderCircle, Redo2, Save, Sparkles, Square, Type, Undo2, X, Zap,
 } from 'lucide-react';
 import {
   animatableProps, clampProp, compTimeAt, createDocument, createLayer, exampleDocument, isActive, keyAt, layerValues,
   mediaTime, normalizeZones, outputDuration, outputTimeAt, presets, propInfo, trackValue, uid, upsertKey, zoneSpeedAt,
 } from './motion.js';
-import { drawFrame, hitTest, layerSize, sampleLayerColor } from './motion-render.js';
-import { createVideo, loadMedia, mediaAccept, mediaKind } from './motion-media.js';
+import { drawFrame, exportFormats, hitTest, layerSize, libraryFormat, sampleLayerColor } from './motion-render.js';
+import { ClaudeDialog, ExportDialog, NewVideoDialog } from './MotionDialogs.jsx';
+import { useClaudeBridge } from './claude-bridge.js';
+import {
+  addMediaLayer, addShapeLayer, animateCommand, compSettings, describeDocument, editorReference, layerForAsset, maxCompDuration,
+  newVideoCommand, presetCommand, removeLayerCommand, updateLayerCommand, withComp, zonesCommand,
+} from './motion-commands.js';
+import { saveCreation } from './library.js';
+import { createVideo, loadMedia, mediaAccept, mediaKind, seekVideo, whenReady } from './motion-media.js';
 import { dragPointer, formatMs, gesture, round, useHistory } from './motion-ui.js';
 import MotionTimeline from './MotionTimeline.jsx';
 import MotionInspector from './MotionInspector.jsx';
 import { downloadBlob } from './files.js';
 import './motion.css';
 
-const maxCompDuration = 120000;
+const fileBase = (name) => (name || 'pixelpress-video').trim().replace(/[\\/:*?"<>|]+/g, '').replace(/\s+/g, '-').slice(0, 80) || 'pixelpress-video';
 
 // Keeps one muted <video> per video layer in step with the playhead for the preview.
 function useVideoSync(doc, assets, time, playing) {
@@ -200,7 +207,7 @@ function Stage({ doc, assets, time, selectedId, onSelect, setProps, onDropFiles,
   return <div className="motion-stage" ref={wrapRef}
     onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
     onDrop={(event) => { event.preventDefault(); onDropFiles(event.dataTransfer.files); }}>
-    <div className={`motion-canvas${picking ? ' picking' : ''}`} style={{ width, height }} onPointerDown={pointerDown}
+    <div className={`motion-canvas${picking ? ' picking' : ''}${comp.transparent ? ' transparent' : ''}`} style={{ width, height }} onPointerDown={pointerDown}
       title={picking ? 'Click the color to remove' : undefined}>
       <canvas ref={canvasRef} style={{ width, height }} aria-label="Composition preview" role="img" />
       {showSelection && size && <div className="motion-selection" style={{
@@ -232,6 +239,9 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
   const [zoom, setZoom] = useState(0.2);
   const [exporting, setExporting] = useState(null);
   const [result, setResult] = useState(null);
+  const [downloads, setDownloads] = useState({ ready: {}, preparing: null, error: '' });
+  const [showNew, setShowNew] = useState(false);
+  const [showClaude, setShowClaude] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [picking, setPicking] = useState(null);
@@ -243,6 +253,11 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
   const replacePicker = useRef(null);
   const projectPicker = useRef(null);
   const abortRef = useRef(null);
+  const docRef = useRef(doc);
+  const assetsRef = useRef(assets);
+  const exportingRef = useRef(false);
+  docRef.current = doc;
+  assetsRef.current = assets;
   autoKeyRef.current = autoKey;
   loopRef.current = loopPlayback;
 
@@ -250,8 +265,6 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
   const selectedLayer = layers.find((layer) => layer.id === selection.layerId) ?? null;
   const total = outputDuration(comp.duration, zones);
   const { videos, tick } = useVideoSync(doc, assets, time, playing);
-  const resultUrl = useMemo(() => result ? URL.createObjectURL(result) : '', [result]);
-  useEffect(() => () => { if (resultUrl) URL.revokeObjectURL(resultUrl); }, [resultUrl]);
 
   const setTime = useCallback((value) => {
     const next = Math.max(0, Math.min(comp.duration, value));
@@ -288,7 +301,7 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
     return () => cancelAnimationFrame(frame);
   }, [playing, zones, comp.duration, total]);
 
-  const clearResult = () => setResult(null);
+  const clearResult = () => {};
 
   const updateLayer = useCallback((id, fn, key) => {
     update((current) => ({ ...current, layers: current.layers.map((layer) => layer.id === id ? fn(layer) : layer) }), key);
@@ -349,24 +362,6 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
   const addShape = (type) => addLayer(createLayer(type, comp, {
     name: `${type === 'text' ? 'Text' : type === 'rect' ? 'Rectangle' : 'Ellipse'} ${layers.filter((layer) => layer.type === type).length + 1}`,
   }));
-
-  const layerForAsset = (asset, compSize, duration) => {
-    const name = asset.name.replace(/\.[^.]+$/, '');
-    if (asset.kind === 'image') {
-      const fit = Math.min(1, compSize.width * 0.6 / asset.width, compSize.height * 0.6 / asset.height);
-      return createLayer('image', { ...compSize, duration }, {
-        name, assetId: asset.id,
-        props: { width: Math.max(1, Math.round(asset.width * fit)), height: Math.max(1, Math.round(asset.height * fit)) },
-      });
-    }
-    const gif = asset.kind === 'gif';
-    const fit = gif ? Math.min(1, compSize.width * 0.6 / asset.width, compSize.height * 0.6 / asset.height)
-      : Math.min(compSize.width / asset.width, compSize.height / asset.height);
-    return createLayer('video', { ...compSize, duration }, {
-      name, assetId: asset.id, end: gif ? duration : Math.min(duration, Math.round(asset.duration) || duration),
-      props: { width: Math.max(1, Math.round(asset.width * fit)), height: Math.max(1, Math.round(asset.height * fit)), loopMedia: gif },
-    });
-  };
 
   const addMedia = async (fileList) => {
     const files = Array.from(fileList ?? []).filter((file) => mediaKind(file));
@@ -554,33 +549,106 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
     clearResult();
   };
 
-  const runExport = async () => {
-    if (exporting) return;
+  const startNew = (next) => {
+    history.reset(next);
+    setAssets({});
+    setSelection({ layerId: null, key: null, zoneId: null });
+    setExpanded({});
+    setTime(0);
+    setShowNew(false);
+    setResult(null);
+    setError('');
+    setNotice(`${next.comp.name}: ${next.comp.width} × ${next.comp.height}${next.comp.transparent ? ', transparent background' : ''}. Add media, text or shapes to begin.`);
+  };
+
+  // Exports the video once and saves it to the Library. Downloading is a separate step.
+  const exportNow = async (onProgress) => {
+    if (exportingRef.current) throw new Error('A video is already exporting. Wait for it to finish.');
+    exportingRef.current = true;
     setPlaying(false);
     setError('');
     setResult(null);
+    setDownloads({ ready: {}, preparing: null, error: '' });
     const controller = new AbortController();
     abortRef.current = controller;
+    const snapshot = docRef.current;
+    const assetSnapshot = assetsRef.current;
+    if (!snapshot.layers.length) {
+      exportingRef.current = false;
+      throw new Error('The video has no layers yet.');
+    }
+    const format = libraryFormat(snapshot);
     setExporting({ message: 'Preparing…', progress: 0 });
     try {
       const { exportMotion } = await import('./motion-render.js');
-      const blob = await exportMotion(doc, assets, {
-        signal: controller.signal,
-        progress: (message, progress) => setExporting({ message, progress }),
+      const blob = await exportMotion(snapshot, assetSnapshot, {
+        format, signal: controller.signal,
+        progress: (message, progress) => {
+          setExporting({ message, progress });
+          onProgress?.(message, progress);
+        },
       });
-      setResult(blob);
-    } catch (exportError) {
-      if (exportError?.name !== 'AbortError') setError(exportError?.message || 'The video could not be exported.');
+      const name = `${fileBase(snapshot.comp.name)}.${exportFormats[format].extension}`;
+      let saveError = '';
+      try {
+        await saveCreation(blob, { name, width: snapshot.comp.width, height: snapshot.comp.height });
+      } catch {
+        saveError = 'Your browser could not save this video to the Library. Check available storage, or download it below.';
+      }
+      setDownloads({ ready: { [format]: blob }, preparing: null, error: '' });
+      const outcome = { blob, format, name, saveError, doc: snapshot, assets: assetSnapshot, duration: outputDuration(snapshot.comp.duration, snapshot.zones) };
+      setResult(outcome);
+      return outcome;
     } finally {
       abortRef.current = null;
+      exportingRef.current = false;
       setExporting(null);
+    }
+  };
+
+  const runExport = async () => {
+    try {
+      await exportNow();
+    } catch (exportError) {
+      if (exportError?.name !== 'AbortError') setError(exportError?.message || 'The video could not be exported.');
+    }
+  };
+
+  const download = async (format, source = result) => {
+    if (!source || downloads.preparing) return null;
+    const name = `${fileBase(source.doc.comp.name)}.${exportFormats[format].extension}`;
+    const ready = source === result ? downloads.ready[format] : format === source.format ? source.blob : null;
+    if (ready) {
+      downloadBlob(ready, name);
+      return ready;
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setDownloads((current) => ({ ...current, preparing: { message: `Preparing ${exportFormats[format].label}…`, progress: 0 }, error: '' }));
+    try {
+      const { exportMotion } = await import('./motion-render.js');
+      const blob = await exportMotion(source.doc, source.assets, {
+        format, signal: controller.signal,
+        progress: (message, progress) => setDownloads((current) => ({ ...current, preparing: { message, progress } })),
+      });
+      setDownloads((current) => ({ ...current, ready: { ...current.ready, [format]: blob }, preparing: null }));
+      downloadBlob(blob, name);
+      return blob;
+    } catch (downloadError) {
+      setDownloads((current) => ({
+        ...current, preparing: null,
+        error: downloadError?.name === 'AbortError' ? '' : downloadError?.message || `The ${exportFormats[format].label} file could not be made.`,
+      }));
+      return null;
+    } finally {
+      abortRef.current = null;
     }
   };
 
   useEffect(() => {
     if (hidden) return undefined;
     const onKey = (event) => {
-      if (isTyping(event.target) || event.defaultPrevented) return;
+      if (isTyping(event.target) || event.defaultPrevented || showNew || showClaude || result || exporting) return;
       const mod = event.ctrlKey || event.metaKey;
       if (mod && event.key.toLowerCase() === 'z') {
         event.preventDefault();
@@ -614,6 +682,7 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
         event.preventDefault();
         setTime(0);
       } else if (event.key === 'Escape') {
+        if (showNew || showClaude || result || exporting) return;
         if (picking) setPicking(null);
         else setSelection({ layerId: null, key: null, zoneId: null });
       }
@@ -622,12 +691,166 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
     return () => window.removeEventListener('keydown', onKey);
   });
 
+  // ---------------------------------------------------------------- Claude (MCP bridge)
+
+  const commit = (next) => {
+    docRef.current = next;
+    update(() => next);
+  };
+  const layerInfo = (next, id) => describeDocument(next, assetsRef.current).layers.find((layer) => layer.id === id);
+  const tell = (text) => setNotice(`Claude: ${text}`);
+
+  const previewFrame = async ({ time: at = 0, maxSize = 640 }) => {
+    const current = docRef.current;
+    const media = assetsRef.current;
+    const out = Math.max(0, Math.min(Number(at) || 0, outputDuration(current.comp.duration, current.zones)));
+    const t = compTimeAt(out, current.zones, current.comp.duration);
+    const scale = Math.min(1, Math.max(64, Math.min(1280, Number(maxSize) || 640)) / Math.max(current.comp.width, current.comp.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(current.comp.width * scale));
+    canvas.height = Math.max(1, Math.round(current.comp.height * scale));
+    const frameVideos = {};
+    try {
+      for (const layer of current.layers) {
+        const asset = media[layer.assetId];
+        if (layer.type !== 'video' || asset?.kind !== 'video' || !layer.visible || !isActive(layer, t, current.comp.duration)) continue;
+        const video = createVideo(asset.url);
+        frameVideos[layer.id] = video;
+        await whenReady(video);
+        await seekVideo(video, mediaTime(layer, asset.duration, t) / 1000);
+      }
+      drawFrame(canvas.getContext('2d'), current, media, t, scale, frameVideos);
+    } finally {
+      for (const video of Object.values(frameVideos)) {
+        video.removeAttribute('src');
+        video.load();
+      }
+    }
+    setPlaying(false);
+    setTime(t);
+    return {
+      image: canvas.toDataURL('image/png').split(',')[1],
+      note: `Frame at ${Math.round(out)} ms of the output (${Math.round(t)} ms on the composition timeline). Preview ${canvas.width} × ${canvas.height} of a ${current.comp.width} × ${current.comp.height} video${current.comp.transparent ? ' with a transparent background (shown as transparent pixels)' : ''}.`,
+    };
+  };
+
+  const handleClaude = async (tool, args, progress) => {
+    const current = docRef.current;
+    const select = (layerId) => setSelection({ layerId, key: null, zoneId: null });
+    switch (tool) {
+      case 'editor_reference':
+        return editorReference();
+      case 'get_video':
+        return describeDocument(current, assetsRef.current);
+      case 'new_video': {
+        const { doc: next } = newVideoCommand(current, args);
+        startNew(next);
+        docRef.current = next;
+        assetsRef.current = {};
+        tell(`started "${next.comp.name}" (${next.comp.width} × ${next.comp.height}).`);
+        return { created: describeDocument(next).composition };
+      }
+      case 'set_composition': {
+        const next = withComp(current, compSettings(current.comp, args));
+        commit(next);
+        if (timeRef.current > next.comp.duration) setTime(next.comp.duration);
+        tell('changed the video settings.');
+        return describeDocument(next).composition;
+      }
+      case 'add_layer': {
+        const { doc: next, layer } = addShapeLayer(current, args);
+        commit(next);
+        select(layer.id);
+        tell(`added ${layer.name}.`);
+        return layerInfo(next, layer.id);
+      }
+      case 'add_media': {
+        const { file, ...rest } = args;
+        if (!file?.data) throw new Error('No media was sent.');
+        setLoadingMedia((count) => count + 1);
+        let asset;
+        try {
+          const blob = await (await fetch(`data:${file.type};base64,${file.data}`)).blob();
+          asset = await loadMedia(new File([blob], file.name, { type: file.type }), file.name);
+        } catch (mediaError) {
+          throw new Error(`PixelPress could not open ${file.name}. ${mediaError?.message ?? ''}`.trim());
+        } finally {
+          setLoadingMedia((count) => count - 1);
+        }
+        assetsRef.current = { ...assetsRef.current, [asset.id]: asset };
+        setAssets((existing) => ({ ...existing, [asset.id]: asset }));
+        const { doc: next, layer, lengthened } = addMediaLayer(docRef.current, asset, rest);
+        commit(next);
+        select(layer.id);
+        tell(`added ${file.name}.`);
+        return { layer: layerInfo(next, layer.id), ...(lengthened ? { note: `The video is now ${next.comp.duration} ms long to fit this clip.` } : {}) };
+      }
+      case 'update_layer': {
+        const { doc: next, layer } = updateLayerCommand(current, args);
+        commit(next);
+        tell(`changed ${layer.name}.`);
+        return layerInfo(next, layer.id);
+      }
+      case 'animate':
+      case 'apply_preset': {
+        const { doc: next, layer } = (tool === 'animate' ? animateCommand : presetCommand)(current, args);
+        commit(next);
+        select(layer.id);
+        setExpanded((open) => ({ ...open, [layer.id]: true }));
+        tell(`animated ${layer.name}.`);
+        return layerInfo(next, layer.id);
+      }
+      case 'remove_layer': {
+        const { doc: next, layer } = removeLayerCommand(current, args);
+        commit(next);
+        setSelection({ layerId: null, key: null, zoneId: null });
+        tell(`removed ${layer.name}.`);
+        return `Removed ${layer.name}. ${next.layers.length} layer${next.layers.length === 1 ? '' : 's'} left.`;
+      }
+      case 'set_speed_zones': {
+        const { doc: next } = zonesCommand(current, args);
+        commit(next);
+        tell('changed the speed zones.');
+        return { speedZones: describeDocument(next).speedZones, outputDuration: Math.round(outputDuration(next.comp.duration, next.zones)) };
+      }
+      case 'undo': {
+        const steps = Math.max(1, Math.min(50, Math.round(Number(args.steps) || 1)));
+        for (let step = 0; step < steps; step++) history.undo();
+        tell(`undid ${steps} change${steps === 1 ? '' : 's'}.`);
+        return `Undid ${steps} change${steps === 1 ? '' : 's'}. Call get_video to see the result.`;
+      }
+      case 'preview_frame':
+        return previewFrame(args);
+      case 'export_video': {
+        if (args.download && !exportFormats[args.download]) throw new Error(`download must be one of ${Object.keys(exportFormats).join(', ')}.`);
+        tell('is exporting the video.');
+        const outcome = await exportNow(progress);
+        const reply = {
+          savedToLibrary: !outcome.saveError, file: outcome.name, format: outcome.format, bytes: outcome.blob.size,
+          ...(outcome.saveError ? { saveError: outcome.saveError } : {}),
+        };
+        if (args.download) {
+          const blob = await download(args.download, outcome);
+          if (!blob) throw new Error(`The video was saved to the Library, but the ${exportFormats[args.download].label} download could not be made.`);
+          reply.downloaded = `${fileBase(outcome.doc.comp.name)}.${exportFormats[args.download].extension}`;
+        }
+        tell(outcome.saveError ? 'exported the video.' : 'exported the video and saved it to your Library.');
+        return reply;
+      }
+      default:
+        throw new Error(`PixelPress does not know the command ${tool}. Reload PixelPress to update it.`);
+    }
+  };
+  const bridge = useClaudeBridge(handleClaude);
+  const claudeOn = bridge.state.status === 'connected';
+
   const empty = !layers.length && <div className="motion-empty">
     <Clapperboard size={30} />
     <h2>Build a video from images, GIFs, clips and shapes</h2>
-    <p>Add layers, set keyframes on the timeline, key out green screens, then export an MP4. You can drop files here.</p>
+    <p>Start a new video at the size you need, or add media to this {comp.width} × {comp.height} frame. You can drop files here.</p>
     <div className="motion-empty-actions">
-      <button className="primary-button" onClick={() => mediaPicker.current?.click()}><ImagePlus size={16} /> Add media</button>
+      <button className="primary-button" onClick={() => setShowNew(true)}><FilePlus2 size={16} /> New video</button>
+      <button className="secondary-button" onClick={() => mediaPicker.current?.click()}><ImagePlus size={16} /> Add media</button>
       <button className="secondary-button" onClick={loadExample}><Sparkles size={16} /> Open an example</button>
     </div>
   </div>;
@@ -639,18 +862,25 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
 
     <div className="motion-toolbar" role="toolbar" aria-label="Motion tools">
       <div className="motion-tool-group">
+        <button className="motion-tool" onClick={() => setShowNew(true)} title="Start a new video and choose its size"><FilePlus2 size={17} /><span>New</span></button>
+        <span className="motion-tool-divider" aria-hidden="true" />
         <button className="motion-tool" onClick={() => mediaPicker.current?.click()} title="Add images, GIFs or videos"><ImagePlus size={17} /><span>Media</span></button>
         <button className="motion-tool" onClick={() => addShape('text')} title="Add text"><Type size={17} /><span>Text</span></button>
         <button className="motion-tool" onClick={() => addShape('rect')} title="Add rectangle"><Square size={17} /><span>Rectangle</span></button>
         <button className="motion-tool" onClick={() => addShape('ellipse')} title="Add ellipse"><Circle size={17} /><span>Ellipse</span></button>
       </div>
       <div className="motion-tool-group">
+        <button className={`motion-tool motion-claude ${bridge.state.status}`} onClick={() => setShowClaude(true)}
+          title={claudeOn ? 'Claude is connected' : 'Make videos with Claude'}>
+          <Bot size={17} /><span>Claude</span>{bridge.state.status !== 'off' && <i className="motion-claude-dot" aria-hidden="true" />}
+        </button>
+        <span className="motion-tool-divider" aria-hidden="true" />
         <button className="icon-button" title="Undo (Ctrl+Z)" aria-label="Undo" disabled={!history.canUndo} onClick={history.undo}><Undo2 size={17} /></button>
         <button className="icon-button" title="Redo (Ctrl+Shift+Z)" aria-label="Redo" disabled={!history.canRedo} onClick={history.redo}><Redo2 size={17} /></button>
         <button className="icon-button" title="Open project" aria-label="Open project" onClick={() => projectPicker.current?.click()}><FolderOpen size={17} /></button>
-        <button className="icon-button" title="Save project" aria-label="Save project" disabled={!layers.length} onClick={saveProject}><Save size={17} /></button>
+        <button className="icon-button" title="Save project file (.zip with media)" aria-label="Save project" disabled={!layers.length} onClick={saveProject}><Save size={17} /></button>
         <button className="primary-button motion-export-button" disabled={!layers.length || Boolean(exporting)} onClick={runExport}>
-          {exporting ? <LoaderCircle className="spin" size={16} /> : <Zap size={16} />} Export MP4
+          {exporting ? <LoaderCircle className="spin" size={16} /> : <Zap size={16} />} Export video
         </button>
       </div>
     </div>
@@ -688,24 +918,11 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
       toggleKey={toggleKey} onReorder={reorderLayer} changeComp={changeComp}
       zoom={zoom} setZoom={setZoom} total={total} />
 
-    {(exporting || result) && <div className="motion-export" role="dialog" aria-label="Export">
-      <div className="motion-export-card">
-        <header>
-          <h2><Film size={18} /> {exporting ? 'Exporting video' : 'Video ready'}</h2>
-          {!exporting && <button className="icon-button" aria-label="Close" onClick={() => setResult(null)}><X size={17} /></button>}
-        </header>
-        {exporting ? <>
-          <p role="status">{exporting.message}</p>
-          <div className="motion-progress"><span style={{ width: `${Math.round(exporting.progress * 100)}%` }} /></div>
-          <button className="secondary-button full" onClick={() => abortRef.current?.abort()}>Cancel</button>
-        </> : <>
-          <video src={resultUrl} controls autoPlay loop muted aria-label="Exported video" />
-          <p className="editor-help">{comp.width} × {comp.height} · {comp.fps} FPS · {formatMs(total)}</p>
-          <button className="primary-button full" onClick={() => downloadBlob(result, 'pixelpress-motion.mp4')}><Download size={16} /> Download MP4</button>
-          <button className="secondary-button full" onClick={() => { onAddToClips(new File([result], 'pixelpress-motion.mp4', { type: 'video/mp4' })); setResult(null); }}>Add to clip timeline</button>
-          <button className="secondary-button full" onClick={() => onConvert(new File([result], 'pixelpress-motion.mp4', { type: 'video/mp4' }))}>Open in Converter (GIF, WebP, AVIF)</button>
-        </>}
-      </div>
-    </div>}
+    {showClaude && <ClaudeDialog bridge={bridge} onClose={() => setShowClaude(false)} />}
+    {showNew && <NewVideoDialog current={comp} hasWork={layers.length > 0} onCreate={startNew} onClose={() => setShowNew(false)} />}
+    {(exporting || result) && <ExportDialog doc={result?.doc ?? doc} exporting={exporting} result={result} downloads={downloads}
+      onDownload={download} onCancel={() => abortRef.current?.abort()} onClose={() => setResult(null)}
+      onAddToClips={() => { onAddToClips(new File([result.blob], result.name, { type: result.blob.type })); setResult(null); }}
+      onConvert={() => onConvert(new File([result.blob], result.name, { type: result.blob.type }))} />}
   </div>;
 }

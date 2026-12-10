@@ -103,12 +103,17 @@ function drawLayer(context, layer, values, asset, t, scale, videos) {
 }
 
 // Draws the composition at composition time t. `scale` maps composition pixels to canvas pixels.
-export function drawFrame(context, doc, assets, t, scale = 1, videos) {
+// `opaque` fills the background color even when the composition is transparent (for MP4).
+export function drawFrame(context, doc, assets, t, scale = 1, videos, opaque = false) {
   const { comp, layers } = doc;
   context.save();
   context.setTransform(scale, 0, 0, scale, 0, 0);
-  context.fillStyle = comp.background;
-  context.fillRect(0, 0, comp.width, comp.height);
+  if (comp.transparent && !opaque) {
+    context.clearRect(0, 0, comp.width, comp.height);
+  } else {
+    context.fillStyle = comp.background;
+    context.fillRect(0, 0, comp.width, comp.height);
+  }
   for (let index = layers.length - 1; index >= 0; index--) {
     const layer = layers[index];
     if (!layer.visible || !isActive(layer, t, comp.duration)) continue;
@@ -187,16 +192,56 @@ async function exportVideos(doc, assets) {
   return videos;
 }
 
-export async function exportMotion(doc, assets, { progress, signal }) {
-  const frames = framesFor(doc);
+// Download and save formats. `alpha` formats keep a transparent background.
+export const exportFormats = {
+  mp4: { label: 'MP4', detail: 'H.264 video. Plays everywhere. No transparency.', extension: 'mp4', type: 'video/mp4', alpha: false },
+  webm: { label: 'WebM', detail: 'VP8 video. Keeps transparency in Chrome, Edge, Firefox and editing apps.', extension: 'webm', type: 'video/webm', alpha: true },
+  mov: { label: 'MOV (ProRes 4444)', detail: 'Large, high-quality file for Premiere, Final Cut and DaVinci. Keeps transparency.', extension: 'mov', type: 'video/quicktime', alpha: true },
+  gif: { label: 'GIF', detail: 'Animated image, up to 800 px and 25 FPS. Hard-edged transparency.', extension: 'gif', type: 'image/gif', alpha: true, maxSide: 800, maxFps: 25 },
+  webp: { label: 'Animated WebP', detail: 'Smaller than GIF, up to 800 px. Smooth transparency.', extension: 'webp', type: 'image/webp', alpha: true, maxSide: 800 },
+};
+
+// The format saved to the Library: WebM keeps transparency, MP4 otherwise.
+export const libraryFormat = (doc) => doc.comp.transparent ? 'webm' : 'mp4';
+
+function encoderArgs(format, alpha, fps, size, frameSize) {
+  const input = ['-framerate', String(fps), '-i', `/motion/f%05d.${alpha ? 'png' : 'jpg'}`];
+  const scale = size ? [`scale=${size[0]}:${size[1]}:flags=lanczos`] : [];
+  if (format === 'mp4') return [...input, '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p', '-movflags', '+faststart'];
+  if (format === 'webm') {
+    // VP8: the single-threaded VP9 build in ffmpeg.wasm crashes with fast (realtime) settings and is too slow without them.
+    const kbps = Math.max(800, Math.round(frameSize[0] * frameSize[1] * fps / 12000));
+    return [...input, '-c:v', 'libvpx', '-threads', '1', '-deadline', 'realtime', '-cpu-used', '6',
+      '-crf', '10', '-b:v', `${kbps}k`, '-pix_fmt', alpha ? 'yuva420p' : 'yuv420p', '-auto-alt-ref', '0'];
+  }
+  if (format === 'mov') {
+    return [...input, '-c:v', 'prores_ks', '-threads', '1', '-profile:v', alpha ? '4444' : '3', '-vendor', 'apl0',
+      '-pix_fmt', alpha ? 'yuva444p10le' : 'yuv422p10le'];
+  }
+  if (format === 'gif') {
+    const filters = [...scale, `fps=${fps}`].join(',');
+    return [...input, '-filter_complex', `[0:v]${filters},split[a][b];[a]palettegen=reserve_transparent=1:stats_mode=diff[p];[b][p]paletteuse=dither=bayer:bayer_scale=4:alpha_threshold=128`, '-loop', '0'];
+  }
+  return [...input, ...(scale.length ? ['-vf', scale[0]] : []), '-c:v', 'libwebp_anim', '-lossless', '0', '-q:v', '78', '-loop', '0',
+    ...(alpha ? ['-pix_fmt', 'yuva420p'] : [])];
+}
+
+export async function exportMotion(doc, assets, { format = 'mp4', progress, signal }) {
+  const spec = exportFormats[format];
+  if (!spec) throw new Error('Choose a format to export.');
+  const fps = Math.min(doc.comp.fps, spec.maxFps ?? Infinity);
+  const frames = framesFor({ ...doc, comp: { ...doc.comp, fps } });
   if (frames > maxExportFrames) throw new Error(`This video would have ${frames} frames. Shorten it or lower the frame rate to stay under ${maxExportFrames}.`);
   const even = (side) => Math.max(2, Math.round(side / 2) * 2);
   const width = even(doc.comp.width);
   const height = even(doc.comp.height);
+  const fit = spec.maxSide ? Math.min(1, spec.maxSide / Math.max(width, height)) : 1;
+  const outputSize = fit < 1 ? [even(width * fit), even(height * fit)] : null;
+  const alpha = Boolean(doc.comp.transparent && spec.alpha);
   const canvas = document.createElement('canvas');
   canvas.width = width;
   canvas.height = height;
-  const context = canvas.getContext('2d', { alpha: false });
+  const context = canvas.getContext('2d', { alpha });
   progress('Opening media…', 0);
   const videos = await exportVideos(doc, assets);
   const { createEngine, encode } = await import('./video.js');
@@ -204,6 +249,7 @@ export async function exportMotion(doc, assets, { progress, signal }) {
   const engine = await createEngine();
   const stop = () => engine.terminate();
   signal?.addEventListener('abort', stop);
+  const output = `/motion/out.${spec.extension}`;
   try {
     await engine.createDir('/motion');
     // toBlob copies the canvas when called, so several frames can encode while the next is drawn.
@@ -211,29 +257,27 @@ export async function exportMotion(doc, assets, { progress, signal }) {
     const write = async ({ frame, blob }) => {
       const data = await blob;
       if (!data) throw new Error('A video frame could not be drawn.');
-      await engine.writeFile(`/motion/f${String(frame).padStart(5, '0')}.jpg`, new Uint8Array(await data.arrayBuffer()));
+      await engine.writeFile(`/motion/f${String(frame).padStart(5, '0')}.${alpha ? 'png' : 'jpg'}`, new Uint8Array(await data.arrayBuffer()));
       if (frame % 5 === 0) progress(`Drawing frame ${frame + 1} of ${frames}…`, frame / frames * 0.7);
     };
     for (let frame = 0; frame < frames; frame++) {
       if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
-      const t = compTimeAt(frame * 1000 / doc.comp.fps, doc.zones, doc.comp.duration);
+      const t = compTimeAt(frame * 1000 / fps, doc.zones, doc.comp.duration);
       await Promise.all(doc.layers.filter((layer) => videos[layer.id] && isActive(layer, t, doc.comp.duration)).map((layer) =>
         seekVideo(videos[layer.id], mediaTime(layer, assets[layer.assetId].duration, t) / 1000)));
-      drawFrame(context, doc, assets, t, width / doc.comp.width, videos);
-      pending.push({ frame, blob: new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.93)) });
+      drawFrame(context, doc, assets, t, width / doc.comp.width, videos, !alpha);
+      pending.push({ frame, blob: new Promise((resolve) => canvas.toBlob(resolve, alpha ? 'image/png' : 'image/jpeg', 0.93)) });
       if (pending.length >= 6) await write(pending.shift());
     }
     while (pending.length) await write(pending.shift());
-    progress('Encoding MP4…', 0.75);
-    await encode(engine, [
-      '-framerate', String(doc.comp.fps), '-i', '/motion/f%05d.jpg',
-      '-c:v', 'libx264', '-threads', '1', '-preset', 'veryfast', '-crf', '18', '-pix_fmt', 'yuv420p',
-      '-movflags', '+faststart', '/motion/out.mp4',
-    ], 'The animation could not be encoded.');
+    progress(`Encoding ${spec.label}…`, 0.75);
+    await encode(engine, [...encoderArgs(format, alpha, fps, outputSize, [width, height]), output], `The ${spec.label} file could not be encoded.`);
     if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
-    return new Blob([await engine.readFile('/motion/out.mp4')], { type: 'video/mp4' });
+    return new Blob([await engine.readFile(output)], { type: spec.type });
   } catch (error) {
     if (signal?.aborted) throw new DOMException('Export cancelled', 'AbortError');
+    // ffmpeg.wasm can throw plain strings such as "RuntimeError: memory access out of bounds".
+    if (!(error instanceof Error)) throw new Error(`The ${spec.label} file could not be encoded. Try another format or a smaller size.`);
     throw error;
   } finally {
     signal?.removeEventListener('abort', stop);

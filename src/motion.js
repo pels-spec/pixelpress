@@ -382,17 +382,22 @@ export const presets = {
 
 // ---------------------------------------------------------------- Documents
 
-export const compositionSizes = {
-  '1920x1080': 'Landscape 1920 × 1080',
-  '1280x720': 'Landscape 1280 × 720',
-  '1080x1920': 'Portrait 1080 × 1920',
-  '1080x1350': 'Social 1080 × 1350',
-  '1080x1080': 'Square 1080 × 1080',
-};
+// Sizes offered when starting a new video. The key is width x height.
+export const videoPresets = [
+  { size: '1920x1080', label: 'Full HD', detail: 'YouTube, presentations', shape: 'landscape' },
+  { size: '1280x720', label: 'HD', detail: 'Smaller, faster to export', shape: 'landscape' },
+  { size: '3840x2160', label: '4K', detail: 'Large and slow to export', shape: 'landscape' },
+  { size: '1080x1920', label: 'Vertical', detail: 'Reels, TikTok, Shorts, Stories', shape: 'portrait' },
+  { size: '1080x1350', label: 'Portrait 4:5', detail: 'Instagram and Facebook feed', shape: 'portrait' },
+  { size: '1080x1080', label: 'Square', detail: 'Social posts', shape: 'square' },
+];
 
-export function createDocument() {
+export const compositionSizes = Object.fromEntries(videoPresets.map(({ size, label }) => [size, `${label} ${size.replace('x', ' × ')}`]));
+
+export function createDocument(options = {}) {
+  const { name = 'Untitled video', width = 1280, height = 720, duration = 5000, fps = 30, background = '#10231b', transparent = false } = options;
   return {
-    comp: { width: 1280, height: 720, duration: 5000, fps: 30, background: '#10231b' },
+    comp: { name, width, height, duration, fps, background, transparent },
     layers: [],
     zones: [],
   };

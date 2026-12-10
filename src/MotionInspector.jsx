@@ -137,6 +137,9 @@ function CompositionPanel({ doc, changeComp, onExample }) {
   const total = outputDuration(comp.duration, doc.zones);
   return <div className="motion-inspector">
     <header className="mi-header"><Sparkles size={17} /><h2>Composition</h2></header>
+    <Section title="Video">
+      <label className="editor-label">Name<input className="mi-text" value={comp.name ?? ''} placeholder="Untitled video" onChange={(event) => changeComp({ name: event.target.value }, 'comp-name')} /></label>
+    </Section>
     <Section title="Frame">
       <label className="editor-label">Size
         <select value={compositionSizes[sizeKey] ? sizeKey : 'custom'} onChange={(event) => {
@@ -152,7 +155,9 @@ function CompositionPanel({ doc, changeComp, onExample }) {
         <NumField label="W" unit="px" min={16} max={3840} value={comp.width} onChange={(width, key) => changeComp({ width: Math.round(width) }, key)} />
         <NumField label="H" unit="px" min={16} max={3840} value={comp.height} onChange={(height, key) => changeComp({ height: Math.round(height) }, key)} />
       </div>
-      <ColorField label="Background" value={comp.background} onChange={(background) => changeComp({ background }, 'background')} />
+      <label className="aspect-option"><input type="checkbox" checked={Boolean(comp.transparent)} onChange={(event) => changeComp({ transparent: event.target.checked })} /> Transparent background</label>
+      <ColorField label={comp.transparent ? 'Color for MP4' : 'Background'} value={comp.background} onChange={(background) => changeComp({ background }, 'background')} />
+      {comp.transparent && <p className="editor-help">Saved to the Library as WebM to keep the transparency. You can also download MOV, WebP or GIF with transparency.</p>}
     </Section>
     <Section title="Time">
       <div className="mi-grid">

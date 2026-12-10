@@ -99,7 +99,7 @@ export default function Library({ revision, mainRef }) {
     <header className="library-heading">
       <div>
         <h1>Library</h1>
-        <p>Originals and converted files saved in this browser.</p>
+        <p>Converted files and videos you made, saved in this browser.</p>
       </div>
       {entries?.length > 0 && <span className="queue-count">{entries.length} saved</span>}
     </header>
@@ -111,8 +111,8 @@ export default function Library({ revision, mainRef }) {
     {!entries && !loadError && <p className="library-feedback" role="status">Loading your Library…</p>}
     {entries?.length === 0 && !loadError && <section className="library-empty">
       <Archive size={30} />
-      <h2>No conversions yet</h2>
-      <p>Files appear here after a successful conversion.</p>
+      <h2>Nothing saved yet</h2>
+      <p>Converted files and videos you export from the Video Editor appear here.</p>
       <a className="primary-button library-button" href="#converter">Go to converter</a>
     </section>}
     {entries?.length > 0 && <div className="library-list">
@@ -126,14 +126,14 @@ export default function Library({ revision, mainRef }) {
             </div>
             <div className="library-entry-actions">
               <button className="text-button" aria-expanded={showPreview} onClick={() => setPreviewId(showPreview ? null : entry.id)}>
-                {showPreview ? 'Hide previews' : 'Preview files'}
+                {showPreview ? 'Hide preview' : entry.originalId ? 'Preview files' : 'Preview'}
               </button>
               <button className="icon-button" title="Remove conversion" aria-label={`Remove ${entry.output.name} from Library`} disabled={Boolean(removingId)} onClick={() => remove(entry)}><Trash2 size={17} /></button>
             </div>
           </header>
-          <div className="library-files">
-            <LibraryFile id={entry.originalId} file={entry.original} label="Original" showPreview={showPreview} />
-            <LibraryFile id={entry.id} file={entry.output} label="Converted" showPreview={showPreview} />
+          <div className={`library-files${entry.originalId ? '' : ' single'}`}>
+            {entry.originalId && <LibraryFile id={entry.originalId} file={entry.original} label="Original" showPreview={showPreview} />}
+            <LibraryFile id={entry.id} file={entry.output} label={entry.originalId ? 'Converted' : entry.source === 'clips' ? 'Edited video' : 'Created video'} showPreview={showPreview} />
           </div>
         </article>;
       })}

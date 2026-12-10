@@ -120,3 +120,9 @@ test('color keys remove matching pixels and keep others', async () => {
   const light = keyPixels(pixels([5, 5, 5], [250, 250, 250]), { key: 'light', keyTolerance: 10, keySoftness: 10 });
   assert.deepEqual([light[3], light[7]], [255, 0]);
 });
+
+test('new documents take a size and can have a transparent background', () => {
+  const doc = createDocument({ name: 'Promo', width: 1080, height: 1920, transparent: true });
+  assert.deepEqual([doc.comp.name, doc.comp.width, doc.comp.height, doc.comp.transparent], ['Promo', 1080, 1920, true]);
+  assert.equal(createDocument().comp.transparent, false);
+});
