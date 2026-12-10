@@ -193,3 +193,21 @@
   .motion-tool span { display: none; }
   .mt-zoom { display: none; }
 }
+
+/* Media layers, keying and blending */
+.mt-type.video { color: #ffd36b; }
+.mt-bar.video { background: #f2c14e; color: #3a2a05; }
+.motion-canvas.picking, .motion-canvas.picking canvas { cursor: crosshair; }
+.motion-pick-hint { position: absolute; left: 50%; bottom: 12px; transform: translateX(-50%); margin: 0; padding: 6px 12px; border-radius: 16px; background: #000c; color: white; font-size: 12px; pointer-events: none; white-space: nowrap; }
+.motion-notice { color: #2f5a46; background: #eef7f1; border-color: #cfe4d8; }
+.motion-notice svg { margin-right: 6px; vertical-align: -2px; }
+.mi-buttons { margin: 6px 0; }
+.mi-buttons .secondary-button, .mi-key-color .secondary-button { margin: 0; min-height: 34px; padding: 0 8px; font-size: 12px; }
+.mi-key-color { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.mi-key-color .mi-color { flex: 1; }
+.mi-key-color .secondary-button.active { background: var(--green); color: white; }
+.mi-swatches { margin: 6px 0 8px; }
+.mi-swatches button { display: inline-flex; align-items: center; gap: 5px; }
+.mi-swatches span { width: 12px; height: 12px; border-radius: 3px; border: 1px solid #0003; }
+.mi-link { min-height: 32px !important; padding: 0; color: var(--green-dark); font-size: 12px !important; text-decoration: underline; text-underline-offset: 3px; }
+.mi-section .aspect-option { margin: 8px 0 4px; }

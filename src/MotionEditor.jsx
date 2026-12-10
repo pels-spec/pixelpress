@@ -4,47 +4,110 @@ import {
 } from 'lucide-react';
 import {
   animatableProps, clampProp, compTimeAt, createDocument, createLayer, exampleDocument, isActive, keyAt, layerValues,
-  normalizeZones, outputDuration, outputTimeAt, presets, propInfo, trackValue, uid, upsertKey,
+  mediaTime, normalizeZones, outputDuration, outputTimeAt, presets, propInfo, trackValue, uid, upsertKey, zoneSpeedAt,
 } from './motion.js';
-import { drawFrame, hitTest, layerSize } from './motion-render.js';
+import { drawFrame, hitTest, layerSize, sampleLayerColor } from './motion-render.js';
+import { createVideo, loadMedia, mediaAccept, mediaKind } from './motion-media.js';
 import { dragPointer, formatMs, gesture, round, useHistory } from './motion-ui.js';
 import MotionTimeline from './MotionTimeline.jsx';
 import MotionInspector from './MotionInspector.jsx';
 import { downloadBlob } from './files.js';
 import './motion.css';
 
-const imageAccept = 'image/png,image/jpeg,image/webp,image/gif,image/svg+xml,.png,.jpg,.jpeg,.webp,.gif,.svg';
+const maxCompDuration = 120000;
 
-async function loadBitmap(blob) {
-  try {
-    return await createImageBitmap(blob);
-  } catch {
-    const url = URL.createObjectURL(blob);
-    try {
-      const image = new Image();
-      image.src = url;
-      await image.decode();
-      return image;
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 0);
+// Keeps one muted <video> per video layer in step with the playhead for the preview.
+function useVideoSync(doc, assets, time, playing) {
+  const videos = useRef({});
+  const [tick, setTick] = useState(0);
+  const { layers, zones, comp } = doc;
+
+  useEffect(() => {
+    const wanted = new Map(layers.filter((layer) => layer.type === 'video' && assets[layer.assetId]?.kind === 'video')
+      .map((layer) => [layer.id, assets[layer.assetId].url]));
+    for (const [id, video] of Object.entries(videos.current)) {
+      if (wanted.get(id) === video.dataset.url) continue;
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+      delete videos.current[id];
     }
-  }
+    for (const [id, url] of wanted) {
+      if (videos.current[id]) continue;
+      const video = createVideo(url);
+      video.dataset.url = url;
+      const redraw = () => setTick((value) => value + 1);
+      video.addEventListener('seeked', redraw);
+      video.addEventListener('loadeddata', redraw);
+      videos.current[id] = video;
+    }
+  }, [layers, assets]);
+
+  useEffect(() => () => {
+    for (const video of Object.values(videos.current)) {
+      video.pause();
+      video.removeAttribute('src');
+      video.load();
+    }
+  }, []);
+
+  useEffect(() => {
+    for (const layer of layers) {
+      const video = videos.current[layer.id];
+      const asset = assets[layer.assetId];
+      if (!video || !asset) continue;
+      if (!layer.visible || !isActive(layer, time, comp.duration)) {
+        if (!video.paused) video.pause();
+        continue;
+      }
+      const target = mediaTime(layer, asset.duration, time) / 1000;
+      const finished = !layer.props.loopMedia && target >= asset.duration / 1000 - 0.05;
+      if (playing && !finished) {
+        const rate = Math.min(16, Math.max(0.0625, (layer.props.rate ?? 1) * zoneSpeedAt(zones, time)));
+        if (video.playbackRate !== rate) video.playbackRate = rate;
+        if (video.paused) {
+          video.currentTime = target;
+          video.play().catch(() => {});
+        } else if (Math.abs(video.currentTime - target) > 0.3) {
+          video.currentTime = target;
+        }
+      } else {
+        if (!video.paused) video.pause();
+        if (Math.abs(video.currentTime - target) > 0.01) video.currentTime = target;
+      }
+    }
+  }, [layers, assets, time, playing, zones, comp.duration]);
+
+  return { videos: videos.current, tick };
 }
 
-const sizeOf = (bitmap) => ({ width: bitmap.naturalWidth || bitmap.width, height: bitmap.naturalHeight || bitmap.height });
-
-const blobToDataUrl = (blob) => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => resolve(reader.result);
-  reader.onerror = () => reject(reader.error);
-  reader.readAsDataURL(blob);
-});
+async function readProject(file) {
+  if (/\.json$/i.test(file.name) || file.type === 'application/json') {
+    const project = JSON.parse(await file.text());
+    const media = [];
+    for (const asset of project.assets ?? []) {
+      if (typeof asset.data === 'string' && asset.data.startsWith('data:')) media.push({ ...asset, blob: await (await fetch(asset.data)).blob() });
+    }
+    return { project, media };
+  }
+  const { default: JSZip } = await import('jszip');
+  const archive = await JSZip.loadAsync(file);
+  const manifest = archive.file('project.json');
+  if (!manifest) throw new Error();
+  const project = JSON.parse(await manifest.async('string'));
+  const media = [];
+  for (const asset of project.assets ?? []) {
+    const entry = archive.file(`media/${asset.file}`);
+    if (entry) media.push({ ...asset, blob: new Blob([await entry.async('arraybuffer')], { type: asset.type || '' }) });
+  }
+  return { project, media };
+}
 
 function isTyping(target) {
   return target instanceof HTMLElement && (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName));
 }
 
-function Stage({ doc, assets, time, selectedId, onSelect, setProps, onDropFiles, empty }) {
+function Stage({ doc, assets, time, selectedId, onSelect, setProps, onDropFiles, empty, videos, tick, picking, onPick }) {
   const wrapRef = useRef(null);
   const canvasRef = useRef(null);
   const [box, setBox] = useState({ width: 0, height: 0 });
@@ -67,8 +130,8 @@ function Stage({ doc, assets, time, selectedId, onSelect, setProps, onDropFiles,
     const pixelHeight = Math.max(1, Math.round(height * ratio));
     if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
     if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
-    drawFrame(canvas.getContext('2d'), doc, assets, time, scale * ratio);
-  }, [doc, assets, time, scale, width, height]);
+    drawFrame(canvas.getContext('2d'), doc, assets, time, scale * ratio, videos);
+  }, [doc, assets, time, scale, width, height, videos, tick]);
 
   const selected = doc.layers.find((layer) => layer.id === selectedId);
   const showSelection = selected && selected.visible && isActive(selected, time, comp.duration);
@@ -96,6 +159,11 @@ function Stage({ doc, assets, time, selectedId, onSelect, setProps, onDropFiles,
   const pointerDown = (event) => {
     if (event.button !== 0) return;
     const { x, y } = point(event);
+    if (picking) {
+      const layer = doc.layers.find((item) => item.id === picking);
+      onPick(layer ? sampleLayerColor(layer, assets[layer.assetId], time, x, y, videos) : null);
+      return;
+    }
     const hit = hitTest(doc, time, x, y);
     onSelect(hit?.id ?? null);
     if (hit) startMove(event, hit);
@@ -132,7 +200,8 @@ function Stage({ doc, assets, time, selectedId, onSelect, setProps, onDropFiles,
   return <div className="motion-stage" ref={wrapRef}
     onDragOver={(event) => { if (event.dataTransfer.types.includes('Files')) event.preventDefault(); }}
     onDrop={(event) => { event.preventDefault(); onDropFiles(event.dataTransfer.files); }}>
-    <div className="motion-canvas" style={{ width, height }} onPointerDown={pointerDown}>
+    <div className={`motion-canvas${picking ? ' picking' : ''}`} style={{ width, height }} onPointerDown={pointerDown}
+      title={picking ? 'Click the color to remove' : undefined}>
       <canvas ref={canvasRef} style={{ width, height }} aria-label="Composition preview" role="img" />
       {showSelection && size && <div className="motion-selection" style={{
         left: values.x * scale, top: values.y * scale,
@@ -145,6 +214,7 @@ function Stage({ doc, assets, time, selectedId, onSelect, setProps, onDropFiles,
         </>}
       </div>}
     </div>
+    {picking && <p className="motion-pick-hint" role="status">Click the color to remove. Press Esc to cancel.</p>}
     {empty}
   </div>;
 }
@@ -163,10 +233,13 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
   const [exporting, setExporting] = useState(null);
   const [result, setResult] = useState(null);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [picking, setPicking] = useState(null);
+  const [loadingMedia, setLoadingMedia] = useState(0);
   const timeRef = useRef(0);
   const autoKeyRef = useRef(autoKey);
   const loopRef = useRef(loopPlayback);
-  const imagePicker = useRef(null);
+  const mediaPicker = useRef(null);
   const replacePicker = useRef(null);
   const projectPicker = useRef(null);
   const abortRef = useRef(null);
@@ -176,6 +249,7 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
   const { comp, layers, zones } = doc;
   const selectedLayer = layers.find((layer) => layer.id === selection.layerId) ?? null;
   const total = outputDuration(comp.duration, zones);
+  const { videos, tick } = useVideoSync(doc, assets, time, playing);
   const resultUrl = useMemo(() => result ? URL.createObjectURL(result) : '', [result]);
   useEffect(() => () => { if (resultUrl) URL.revokeObjectURL(resultUrl); }, [resultUrl]);
 
@@ -276,51 +350,75 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
     name: `${type === 'text' ? 'Text' : type === 'rect' ? 'Rectangle' : 'Ellipse'} ${layers.filter((layer) => layer.type === type).length + 1}`,
   }));
 
-  const addImages = async (fileList) => {
-    const files = Array.from(fileList ?? []).filter((file) => file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|svg)$/i.test(file.name));
+  const layerForAsset = (asset, compSize, duration) => {
+    const name = asset.name.replace(/\.[^.]+$/, '');
+    if (asset.kind === 'image') {
+      const fit = Math.min(1, compSize.width * 0.6 / asset.width, compSize.height * 0.6 / asset.height);
+      return createLayer('image', { ...compSize, duration }, {
+        name, assetId: asset.id,
+        props: { width: Math.max(1, Math.round(asset.width * fit)), height: Math.max(1, Math.round(asset.height * fit)) },
+      });
+    }
+    const gif = asset.kind === 'gif';
+    const fit = gif ? Math.min(1, compSize.width * 0.6 / asset.width, compSize.height * 0.6 / asset.height)
+      : Math.min(compSize.width / asset.width, compSize.height / asset.height);
+    return createLayer('video', { ...compSize, duration }, {
+      name, assetId: asset.id, end: gif ? duration : Math.min(duration, Math.round(asset.duration) || duration),
+      props: { width: Math.max(1, Math.round(asset.width * fit)), height: Math.max(1, Math.round(asset.height * fit)), loopMedia: gif },
+    });
+  };
+
+  const addMedia = async (fileList) => {
+    const files = Array.from(fileList ?? []).filter((file) => mediaKind(file));
     if (!files.length) {
-      if (fileList?.length) setError('Choose PNG, JPG, WebP, GIF, or SVG images.');
+      if (fileList?.length) setError('Choose images (PNG, JPG, WebP, SVG), GIFs, or videos (MP4, WebM, MOV).');
       return;
     }
     setError('');
+    setNotice('');
+    setLoadingMedia((count) => count + files.length);
     const added = {};
     const failed = [];
     let created = null;
+    let duration = comp.duration;
     for (const file of files) {
       try {
-        const bitmap = await loadBitmap(file);
-        const id = uid();
-        const natural = sizeOf(bitmap);
-        added[id] = { id, name: file.name, blob: file, bitmap, ...natural };
-        const fit = Math.min(1, comp.width * 0.6 / natural.width, comp.height * 0.6 / natural.height);
-        const layer = createLayer('image', comp, {
-          name: file.name.replace(/\.[^.]+$/, ''), assetId: id,
-          props: { width: Math.max(1, Math.round(natural.width * fit)), height: Math.max(1, Math.round(natural.height * fit)) },
-        });
+        const asset = await loadMedia(file, file.name);
+        added[asset.id] = asset;
+        if (asset.kind === 'video' && asset.duration > duration && duration < maxCompDuration) {
+          duration = Math.min(maxCompDuration, Math.ceil(asset.duration / 100) * 100);
+          changeComp({ duration });
+          setNotice(`The composition is now ${formatMs(duration)} long to fit ${file.name}.`);
+        }
+        const layer = layerForAsset(asset, comp, duration);
+        setAssets((current) => ({ ...current, [asset.id]: asset }));
         update((current) => ({ ...current, layers: [layer, ...current.layers] }));
         created = layer;
-      } catch {
-        failed.push(file.name);
+      } catch (mediaError) {
+        failed.push(mediaError?.message && !/^Could not/.test(mediaError.message) ? `${file.name}: ${mediaError.message}` : file.name);
+      } finally {
+        setLoadingMedia((count) => count - 1);
       }
     }
-    setAssets((current) => ({ ...current, ...added }));
     if (created) setSelection({ layerId: created.id, key: null, zoneId: null });
-    if (failed.length) setError(`Could not open ${failed.join(', ')}.`);
+    if (failed.length) setError(`Could not open ${failed.join(' · ')}`);
     clearResult();
   };
 
-  const replaceImage = async (file) => {
+  const replaceMedia = async (file) => {
     if (!file || !selectedLayer) return;
     try {
-      const bitmap = await loadBitmap(file);
-      const id = uid();
-      const natural = sizeOf(bitmap);
-      setAssets((current) => ({ ...current, [id]: { id, name: file.name, blob: file, bitmap, ...natural } }));
+      const asset = await loadMedia(file, file.name);
+      setAssets((current) => ({ ...current, [asset.id]: asset }));
       const { width } = layerValues(selectedLayer, timeRef.current);
-      setProps(selectedLayer.id, { height: Math.max(1, Math.round(width * natural.height / natural.width)) });
-      updateLayer(selectedLayer.id, (layer) => ({ ...layer, assetId: id }));
-    } catch {
-      setError(`Could not open ${file.name}.`);
+      const type = asset.kind === 'image' ? 'image' : 'video';
+      updateLayer(selectedLayer.id, (layer) => ({
+        ...layer, type, assetId: asset.id,
+        props: { ...createLayer(type, comp).props, ...layer.props, ...(asset.kind === 'gif' ? { loopMedia: true } : {}) },
+      }));
+      setProps(selectedLayer.id, { height: Math.max(1, Math.round(width * asset.height / asset.width)) });
+    } catch (mediaError) {
+      setError(`Could not open ${file.name}. ${mediaError?.message ?? ''}`);
     }
   };
 
@@ -406,12 +504,18 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
 
   const saveProject = async () => {
     try {
-      const used = new Set(doc.layers.map((layer) => layer.assetId).filter(Boolean));
-      const files = await Promise.all([...used].filter((id) => assets[id]).map(async (id) => ({
-        id, name: assets[id].name, data: await blobToDataUrl(assets[id].blob),
-      })));
-      const project = { app: 'pixelpress-motion', version: 1, doc, assets: files };
-      downloadBlob(new Blob([JSON.stringify(project)], { type: 'application/json' }), 'pixelpress-motion.json');
+      const { default: JSZip } = await import('jszip');
+      const archive = new JSZip();
+      const used = [...new Set(doc.layers.map((layer) => layer.assetId).filter((id) => id && assets[id]))];
+      const media = used.map((id, index) => {
+        const asset = assets[id];
+        const extension = asset.name.match(/\.[a-z0-9]+$/i)?.[0] ?? '';
+        const entry = { id, name: asset.name, type: asset.blob.type, file: `${index}${extension}` };
+        archive.file(`media/${entry.file}`, asset.blob);
+        return entry;
+      });
+      archive.file('project.json', JSON.stringify({ app: 'pixelpress-motion', version: 2, doc, assets: media }));
+      downloadBlob(await archive.generateAsync({ type: 'blob', compression: 'STORE' }), 'pixelpress-motion.zip');
     } catch {
       setError('The project could not be saved.');
     }
@@ -420,20 +524,22 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
   const openProject = async (file) => {
     if (!file) return;
     try {
-      const project = JSON.parse(await file.text());
+      const { project, media } = await readProject(file);
       if (project?.app !== 'pixelpress-motion' || !project.doc?.comp || !Array.isArray(project.doc.layers)) throw new Error();
       const loaded = {};
-      for (const asset of project.assets ?? []) {
-        if (typeof asset.data !== 'string' || !asset.data.startsWith('data:image/')) continue;
-        const blob = await (await fetch(asset.data)).blob();
-        const bitmap = await loadBitmap(blob);
-        loaded[asset.id] = { id: asset.id, name: asset.name, blob, bitmap, ...sizeOf(bitmap) };
+      const missing = [];
+      for (const asset of media) {
+        try {
+          loaded[asset.id] = await loadMedia(asset.blob, asset.name, asset.id);
+        } catch {
+          missing.push(asset.name);
+        }
       }
       setAssets(loaded);
       history.reset({ zones: [], ...project.doc });
       setSelection({ layerId: null, key: null, zoneId: null });
       setTime(0);
-      setError('');
+      setError(missing.length ? `Could not open ${missing.join(', ')} from the project.` : '');
       clearResult();
     } catch {
       setError('That file is not a PixelPress motion project.');
@@ -508,7 +614,8 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
         event.preventDefault();
         setTime(0);
       } else if (event.key === 'Escape') {
-        setSelection({ layerId: null, key: null, zoneId: null });
+        if (picking) setPicking(null);
+        else setSelection({ layerId: null, key: null, zoneId: null });
       }
     };
     window.addEventListener('keydown', onKey);
@@ -517,22 +624,22 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
 
   const empty = !layers.length && <div className="motion-empty">
     <Clapperboard size={30} />
-    <h2>Create a video from images and shapes</h2>
-    <p>Add layers, set keyframes on the timeline, then export an MP4. You can drop images here.</p>
+    <h2>Build a video from images, GIFs, clips and shapes</h2>
+    <p>Add layers, set keyframes on the timeline, key out green screens, then export an MP4. You can drop files here.</p>
     <div className="motion-empty-actions">
-      <button className="primary-button" onClick={() => imagePicker.current?.click()}><ImagePlus size={16} /> Add images</button>
+      <button className="primary-button" onClick={() => mediaPicker.current?.click()}><ImagePlus size={16} /> Add media</button>
       <button className="secondary-button" onClick={loadExample}><Sparkles size={16} /> Open an example</button>
     </div>
   </div>;
 
   return <div className="motion-editor" hidden={hidden}>
-    <input ref={imagePicker} type="file" accept={imageAccept} multiple hidden onChange={(event) => { addImages(event.target.files); event.target.value = ''; }} />
-    <input ref={replacePicker} type="file" accept={imageAccept} hidden onChange={(event) => { replaceImage(event.target.files[0]); event.target.value = ''; }} />
-    <input ref={projectPicker} type="file" accept="application/json,.json" hidden onChange={(event) => { openProject(event.target.files[0]); event.target.value = ''; }} />
+    <input ref={mediaPicker} type="file" accept={mediaAccept} multiple hidden onChange={(event) => { addMedia(event.target.files); event.target.value = ''; }} />
+    <input ref={replacePicker} type="file" accept={mediaAccept} hidden onChange={(event) => { replaceMedia(event.target.files[0]); event.target.value = ''; }} />
+    <input ref={projectPicker} type="file" accept="application/zip,application/json,.zip,.json" hidden onChange={(event) => { openProject(event.target.files[0]); event.target.value = ''; }} />
 
     <div className="motion-toolbar" role="toolbar" aria-label="Motion tools">
       <div className="motion-tool-group">
-        <button className="motion-tool" onClick={() => imagePicker.current?.click()} title="Add images"><ImagePlus size={17} /><span>Image</span></button>
+        <button className="motion-tool" onClick={() => mediaPicker.current?.click()} title="Add images, GIFs or videos"><ImagePlus size={17} /><span>Media</span></button>
         <button className="motion-tool" onClick={() => addShape('text')} title="Add text"><Type size={17} /><span>Text</span></button>
         <button className="motion-tool" onClick={() => addShape('rect')} title="Add rectangle"><Square size={17} /><span>Rectangle</span></button>
         <button className="motion-tool" onClick={() => addShape('ellipse')} title="Add ellipse"><Circle size={17} /><span>Ellipse</span></button>
@@ -548,17 +655,27 @@ export default function MotionEditor({ hidden, onConvert, onAddToClips }) {
       </div>
     </div>
     {error && <p className="library-feedback error-line motion-error" role="alert">{error}<button className="icon-button" aria-label="Dismiss" onClick={() => setError('')}><X size={15} /></button></p>}
+    {(notice || loadingMedia > 0) && <p className="library-feedback motion-error motion-notice" role="status">
+      {loadingMedia > 0 ? <><LoaderCircle className="spin" size={15} /> Opening media…</> : notice}
+      {!loadingMedia && <button className="icon-button" aria-label="Dismiss" onClick={() => setNotice('')}><X size={15} /></button>}
+    </p>}
 
     <div className="motion-workspace">
       <Stage doc={doc} assets={assets} time={time} selectedId={selection.layerId}
         onSelect={(layerId) => setSelection({ layerId, key: null, zoneId: null })}
-        setProps={setProps} onDropFiles={addImages} empty={empty} />
+        setProps={setProps} onDropFiles={addMedia} empty={empty} videos={videos} tick={tick}
+        picking={picking} onPick={(color) => {
+          if (color && picking) setProps(picking, { keyColor: color, key: 'color' });
+          if (!color) setNotice('Click inside the selected layer to pick a color.');
+          else setPicking(null);
+        }} />
       <MotionInspector doc={doc} time={time} selection={selection} setSelection={setSelection} layer={selectedLayer} assets={assets}
         setProps={setProps} updateLayer={(id, fn, key) => { updateLayer(id, fn, key); clearResult(); }}
         update={(fn, key) => { update(fn, key); clearResult(); }}
         toggleKey={toggleKey} applyPreset={applyPreset} changeComp={changeComp}
         onDuplicate={duplicateLayer} onRemove={removeLayer} onReorder={reorderLayer}
-        onReplaceImage={() => replacePicker.current?.click()} onExample={loadExample} />
+        onReplaceImage={() => replacePicker.current?.click()} onExample={loadExample}
+        picking={picking} setPicking={setPicking} />
     </div>
 
     <MotionTimeline doc={doc} time={time} setTime={(t) => { setPlaying(false); setTime(t); }}

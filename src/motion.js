@@ -2,6 +2,8 @@
 // tracks and speed zones that slow down or speed up parts of the timeline.
 // All times are milliseconds of composition time unless named otherwise.
 
+import { keyDefaults } from './motion-key.js';
+
 export const uid = () => crypto.randomUUID();
 
 export const propInfo = {
@@ -182,19 +184,35 @@ export function keyAt(track, t, tolerance = 1) {
 
 // ---------------------------------------------------------------- Layers
 
-export const layerTypes = { image: 'Image', text: 'Text', rect: 'Rectangle', ellipse: 'Ellipse' };
+export const layerTypes = { image: 'Image', video: 'Video', text: 'Text', rect: 'Rectangle', ellipse: 'Ellipse' };
+export const isMedia = (layer) => layer.type === 'image' || layer.type === 'video';
+
+export const blendModes = {
+  'source-over': 'Normal',
+  multiply: 'Multiply',
+  screen: 'Screen',
+  overlay: 'Overlay',
+  darken: 'Darken',
+  lighten: 'Lighten',
+  lighter: 'Add',
+  'color-dodge': 'Color dodge',
+  'color-burn': 'Color burn',
+  'soft-light': 'Soft light',
+  difference: 'Difference',
+};
 
 export function createLayer(type, comp, extra = {}) {
   const base = {
     x: Math.round(comp.width / 2), y: Math.round(comp.height / 2),
     width: Math.round(comp.width * 0.25), height: Math.round(comp.width * 0.25),
-    scale: 100, rotation: 0, opacity: 100, blur: 0,
+    scale: 100, rotation: 0, opacity: 100, blur: 0, blend: 'source-over',
   };
   const byType = {
     text: { text: 'Your headline', fontSize: Math.round(comp.height * 0.09), fontWeight: 700, fontFamily: 'system-ui', color: '#ffffff', radius: 0 },
     rect: { fill: '#12835f', radius: 24 },
     ellipse: { fill: '#f26a3d' },
-    image: {},
+    image: { ...keyDefaults },
+    video: { ...keyDefaults, trim: 0, rate: 1, loopMedia: false },
   };
   const { props, ...rest } = extra;
   return {
@@ -226,6 +244,28 @@ export function shiftLayer(layer, delta) {
 // ---------------------------------------------------------------- Speed zones
 
 export const speedChoices = [0.1, 0.25, 0.5, 0.75, 1.5, 2, 3, 4];
+
+export function zoneSpeedAt(zones, t) {
+  return zones.find((zone) => t >= zone.start && t < zone.end)?.speed ?? 1;
+}
+
+// Time in ms within a video or GIF source shown by a layer at composition time t.
+export function mediaTime(layer, sourceDuration, t) {
+  const rate = layer.props.rate ?? 1;
+  const trim = Math.max(0, layer.props.trim ?? 0);
+  const elapsed = Math.max(0, t - layer.start) * rate;
+  if (!(sourceDuration > 0)) return trim + elapsed;
+  const start = Math.min(trim, Math.max(0, sourceDuration - 1));
+  const span = sourceDuration - start;
+  if (layer.props.loopMedia) return start + elapsed % span;
+  return Math.min(start + elapsed, sourceDuration - 1);
+}
+
+// Composition time needed to play a source once from its trim point.
+export function mediaLength(layer, sourceDuration) {
+  const trim = Math.min(layer.props.trim ?? 0, sourceDuration);
+  return (sourceDuration - trim) / (layer.props.rate || 1);
+}
 
 export function normalizeZones(zones, duration) {
   const sorted = [...zones]

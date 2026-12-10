@@ -248,7 +248,7 @@ export default function VideoEditor({ hidden, mainRef, onConvert }) {
     <header className="library-heading">
       <div>
         <h1>Video Editor</h1>
-        <p>{motion ? 'Animate images, text and shapes with keyframes, loops and slow-motion sections.' : 'Arrange clips, add text and music, and export for landscape or portrait.'}</p>
+        <p>{motion ? 'Composite videos, GIFs, images, text and shapes with keyframes, color keying, loops and slow-motion sections.' : 'Arrange clips, add text and music, and export for landscape or portrait.'}</p>
         <div className="editor-mode-switch" role="group" aria-label="Editor mode">
           <button type="button" aria-pressed={motion} onClick={() => setMode('motion')}><Sparkles size={16} /> Motion</button>
           <button type="button" aria-pressed={!motion} onClick={() => setMode('clips')}><Film size={16} /> Clips{clips.length > 0 && <span className="queue-count">{clips.length}</span>}</button>

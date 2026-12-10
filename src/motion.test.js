@@ -91,3 +91,32 @@ test('the example document plays longer because of its slow section', () => {
   assert.equal(doc.layers.length, 3);
   assert.equal(framesFor(doc), Math.round((5000 + 1000 * (1 / 0.4 - 1)) / 1000 * 30));
 });
+
+test('media layers map composition time into their source with trim, speed and looping', async () => {
+  const { mediaTime, mediaLength } = await import('./motion.js');
+  const comp = createDocument().comp;
+  const clip = createLayer('video', comp, { start: 1000, props: { trim: 500, rate: 2 } });
+  assert.equal(mediaTime(clip, 4000, 0), 500);
+  assert.equal(mediaTime(clip, 4000, 1500), 1500);
+  assert.equal(mediaTime(clip, 4000, 9000), 3999);
+  assert.equal(mediaLength(clip, 4000), 1750);
+  const looping = { ...clip, props: { ...clip.props, loopMedia: true } };
+  assert.equal(mediaTime(looping, 4000, 2750), 500);
+  assert.equal(mediaTime(looping, 4000, 3000), 1000);
+});
+
+test('color keys remove matching pixels and keep others', async () => {
+  const { keyPixels } = await import('./motion-key.js');
+  const pixels = (...colors) => new Uint8ClampedArray(colors.flatMap((rgb) => [...rgb, 255]));
+  const green = keyPixels(pixels([0, 255, 0], [20, 230, 30], [220, 30, 40], [255, 255, 255]), { key: 'color', keyColor: '#00ff00', keyTolerance: 30, keySoftness: 10, keySpill: 0 });
+  assert.equal(green[3], 0);
+  assert.equal(green[7], 0);
+  assert.equal(green[11], 255);
+  assert.equal(green[15], 255);
+  const spill = keyPixels(pixels([120, 180, 110]), { key: 'color', keyColor: '#00ff00', keyTolerance: 5, keySoftness: 5, keySpill: 100 });
+  assert.equal(spill[1], 120);
+  const dark = keyPixels(pixels([5, 5, 5], [128, 128, 128], [250, 250, 250]), { key: 'dark', keyTolerance: 10, keySoftness: 10 });
+  assert.deepEqual([dark[3], dark[7], dark[11]], [0, 255, 255]);
+  const light = keyPixels(pixels([5, 5, 5], [250, 250, 250]), { key: 'light', keyTolerance: 10, keySoftness: 10 });
+  assert.deepEqual([light[3], light[7]], [255, 0]);
+});

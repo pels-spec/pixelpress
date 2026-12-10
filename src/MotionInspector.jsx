@@ -1,15 +1,16 @@
 import React, { useState } from 'react';
 import {
-  ArrowDown, ArrowUp, Circle, Copy, Diamond, FolderOpen, Gauge, ImagePlus, Sparkles, Square, Trash2, Type, X,
+  ArrowDown, ArrowUp, Circle, Copy, Diamond, Film, FolderOpen, Gauge, ImagePlus, Maximize, Minimize, Pipette, Sparkles, Square, Trash2, Type, X,
 } from 'lucide-react';
 import {
-  animatableProps, compositionSizes, easings, keyAt, layerTypes, layerValues, loopModes, outputDuration,
-  presets, propInfo, speedChoices, sortKeys,
+  animatableProps, blendModes, compositionSizes, easings, isMedia, keyAt, layerTypes, layerValues, loopModes, mediaLength,
+  outputDuration, presets, propInfo, speedChoices, sortKeys,
 } from './motion.js';
+import { keyModes } from './motion-key.js';
 import { fontFamilies } from './motion-render.js';
 import { dragPointer, formatMs, gesture, round } from './motion-ui.js';
 
-export const typeIcons = { image: ImagePlus, text: Type, rect: Square, ellipse: Circle };
+export const typeIcons = { image: ImagePlus, video: Film, text: Type, rect: Square, ellipse: Circle };
 
 export function NumField({ label, value, onChange, step = 1, min, max, unit, keyState, onKey, title }) {
   const [draft, setDraft] = useState(null);
@@ -171,6 +172,7 @@ function CompositionPanel({ doc, changeComp, onExample }) {
         <li>Click the curve between two keyframes to pick its easing.</li>
         <li>Use <b>⟳</b> on a track to repeat or ping-pong it.</li>
         <li>Drag across the <b>Speed</b> lane to add a slow-motion section.</li>
+        <li>For green screen, select a video or image and set <b>Remove color</b>. Use <b>Pick</b> to sample the background.</li>
         <li><kbd>Space</kbd> play · <kbd>,</kbd> <kbd>.</kbd> step frames · <kbd>Del</kbd> delete · <kbd>Ctrl</kbd>+<kbd>Z</kbd> undo</li>
       </ul>
       <button className="secondary-button full" onClick={onExample}><Sparkles size={15} /> Replace with the example</button>
@@ -178,9 +180,67 @@ function CompositionPanel({ doc, changeComp, onExample }) {
   </div>;
 }
 
+function MediaPanel({ doc, layer, asset, values, setProps, updateLayer, onReplace }) {
+  const animated = asset?.kind === 'gif' || asset?.kind === 'video';
+  const frame = (mode) => {
+    const { width, height } = doc.comp;
+    const ratio = mode === 'fill' ? Math.max(width / asset.width, height / asset.height) : Math.min(width / asset.width, height / asset.height);
+    setProps(layer.id, { width: Math.round(asset.width * ratio), height: Math.round(asset.height * ratio), x: Math.round(width / 2), y: Math.round(height / 2), scale: 100, rotation: 0 });
+  };
+  return <Section title={asset?.kind === 'video' ? 'Video' : asset?.kind === 'gif' ? 'GIF' : 'Image'}>
+    <p className="editor-help mi-asset">{asset ? `${asset.name} · ${asset.width} × ${asset.height}${animated ? ` · ${formatMs(asset.duration)}` : ''}` : 'Media missing — replace it to show this layer.'}</p>
+    {asset && <div className="mi-grid mi-buttons">
+      <button className="secondary-button" onClick={() => frame('fit')} title="Show the whole picture inside the frame"><Minimize size={15} /> Fit frame</button>
+      <button className="secondary-button" onClick={() => frame('fill')} title="Cover the whole frame, cropping the edges"><Maximize size={15} /> Fill frame</button>
+    </div>}
+    {animated && <>
+      <div className="mi-grid">
+        <NumField label="Trim" unit="ms" step={10} min={0} max={Math.max(0, asset.duration - 10)} value={values.trim ?? 0}
+          title="Where in the source this layer starts playing" onChange={(trim, key) => setProps(layer.id, { trim: Math.round(trim) }, key)} />
+        <NumField label="Speed" unit="×" step={0.05} min={0.1} max={8} value={values.rate ?? 1}
+          title="Playback speed of the source" onChange={(rate, key) => setProps(layer.id, { rate }, key)} />
+      </div>
+      <label className="aspect-option"><input type="checkbox" checked={Boolean(values.loopMedia)} onChange={(event) => setProps(layer.id, { loopMedia: event.target.checked })} /> Loop the {asset.kind === 'gif' ? 'GIF' : 'video'} until the layer ends</label>
+      {!values.loopMedia && <button className="text-button mi-link" onClick={() => updateLayer(layer.id, (current) => ({
+        ...current, end: Math.min(doc.comp.duration, Math.round(current.start + mediaLength(current, asset.duration))),
+      }))}>Match layer length to the {asset.kind === 'gif' ? 'GIF' : 'video'} ({formatMs(mediaLength(layer, asset.duration))})</button>}
+    </>}
+    <button className="secondary-button full" onClick={onReplace}><FolderOpen size={15} /> Replace media</button>
+  </Section>;
+}
+
+function ColorKeyPanel({ layer, values, setProps, picking, setPicking }) {
+  const mode = values.key ?? 'none';
+  const change = (patch, key) => setProps(layer.id, patch, key);
+  return <Section title="Remove color">
+    <label className="editor-label">Key
+      <select value={mode} onChange={(event) => change({ key: event.target.value })}>
+        {Object.entries(keyModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+      </select>
+    </label>
+    {mode === 'color' && <div className="mi-key-color">
+      <ColorField label="Color" value={values.keyColor ?? '#00ff00'} onChange={(keyColor) => change({ keyColor }, `key-color-${layer.id}`)} />
+      <button className={`secondary-button ${picking === layer.id ? 'active' : ''}`} aria-pressed={picking === layer.id}
+        onClick={() => setPicking(picking === layer.id ? null : layer.id)} title="Pick the color from the canvas"><Pipette size={15} /> {picking === layer.id ? 'Click canvas…' : 'Pick'}</button>
+    </div>}
+    {mode === 'color' && <div className="mi-chips mi-swatches">
+      {[['#00ff00', 'Green screen'], ['#0047bb', 'Blue screen'], ['#000000', 'Black'], ['#ffffff', 'White']].map(([color, label]) =>
+        <button key={color} onClick={() => change({ keyColor: color })} title={label}><span style={{ background: color }} />{label}</button>)}
+    </div>}
+    {mode !== 'none' && <>
+      <div className="mi-grid">
+        <NumField label="Range" unit="%" min={0} max={100} value={values.keyTolerance ?? 30} title="How far from the color pixels are removed" onChange={(keyTolerance, key) => change({ keyTolerance }, key)} />
+        <NumField label="Soften" unit="%" min={0} max={100} value={values.keySoftness ?? 20} title="Width of the soft edge" onChange={(keySoftness, key) => change({ keySoftness }, key)} />
+        {mode === 'color' && <NumField label="Spill" unit="%" min={0} max={100} value={values.keySpill ?? 50} title="Removes the key color reflected on edges" onChange={(keySpill, key) => change({ keySpill }, key)} />}
+      </div>
+      <p className="editor-help">{mode === 'color' ? 'Raise Range until the background disappears, then Soften to smooth the edges. Spill removes colored fringes.' : mode === 'dark' ? 'Good for fire, smoke, light leaks and other effects shot on black.' : 'Good for ink, line art and scans on white paper.'}</p>
+    </>}
+  </Section>;
+}
+
 export default function MotionInspector({
   doc, time, selection, setSelection, layer, assets, setProps, updateLayer, update, toggleKey, applyPreset, changeComp,
-  onDuplicate, onRemove, onReorder, onReplaceImage, onExample,
+  onDuplicate, onRemove, onReorder, onReplaceImage, onExample, picking, setPicking,
 }) {
   const zone = doc.zones.find((item) => item.id === selection.zoneId);
   if (zone) return <ZonePanel doc={doc} zone={zone} update={update} onClose={() => setSelection((current) => ({ ...current, zoneId: null }))} />;
@@ -228,10 +288,8 @@ export default function MotionInspector({
       {(layer.type === 'rect' || layer.type === 'ellipse') && <Section title="Fill">
         <ColorField label="Color" value={values.fill} onChange={(fill) => setProps(layer.id, { fill }, `fill-${layer.id}`)} />
       </Section>}
-      {layer.type === 'image' && <Section title="Image">
-        <p className="editor-help mi-asset">{assets[layer.assetId]?.name ?? 'Image missing'}</p>
-        <button className="secondary-button full" onClick={onReplaceImage}><FolderOpen size={15} /> Replace image</button>
-      </Section>}
+      {isMedia(layer) && <MediaPanel doc={doc} layer={layer} asset={assets[layer.assetId]} values={values} setProps={setProps} updateLayer={updateLayer} onReplace={onReplaceImage} />}
+      {isMedia(layer) && <ColorKeyPanel layer={layer} values={values} setProps={setProps} picking={picking} setPicking={setPicking} />}
 
       <Section title="Transform">
         <div className="mi-grid">
@@ -239,6 +297,15 @@ export default function MotionInspector({
           {props.includes('fontSize') && field('fontSize', 'Size')}
           {props.includes('radius') && field('radius', 'Radius')}
         </div>
+      </Section>
+
+      <Section title="Blend">
+        <label className="editor-label">Mode
+          <select value={values.blend ?? 'source-over'} onChange={(event) => setProps(layer.id, { blend: event.target.value })}>
+            {Object.entries(blendModes).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
+          </select>
+        </label>
+        <p className="editor-help">Screen or Add drops dark backgrounds; Multiply drops white ones.</p>
       </Section>
 
       <Section title="Animate">
